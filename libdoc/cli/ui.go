@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
-	"strings"
 	"sync"
 
 	"github.com/xhd2015/doctest/libdoc/capture"
@@ -17,16 +16,16 @@ import (
 
 const uiUsage = `Usage: doctest ui [<dir>] [options]
 
-Serves the level-data explorer: one row per tree level, and for the selected
-level its TestingContext compared with the level above (side by side, or inline
-on narrow screens).
+Alias for ` + "`doctest data <dir> --web`" + `: captures the tree and serves the
+level-data explorer. Prefer ` + "`doctest data ./... --web`" + ` when you want every
+tree in one page.
 
 Options:
-  --addr HOST:PORT        Listen address (default 127.0.0.1:0)
-  --monaco-base URL       Monaco AMD base (default the jsDelivr CDN; also
-                          DOCTEST_MONACO_BASE). Point it at a local mirror offline.
-  --open                  Open the page in the browser
-  -h, --help              Show this help
+  --addr HOST:PORT   Listen address (default 127.0.0.1:0)
+  --monaco-base URL  Monaco AMD base (default the jsDelivr CDN; also
+                     DOCTEST_MONACO_BASE). Point it at a local mirror offline.
+  --open             Open the page in the browser
+  -h, --help         Show this help
 `
 
 //go:embed ui_page.html
@@ -37,62 +36,21 @@ var uiFS embed.FS
 // readable data.
 const defaultMonacoBase = "https://cdn.jsdelivr.net/npm/monaco-editor@0.52.2/min/vs"
 
-// runUI implements `doctest ui`.
+// runUI keeps `doctest ui` working: it is `doctest data <dir> --web` with its
+// own help text, so there is exactly one capture + serve implementation.
 func runUI(io stdio, args []string) error {
-	addr := "127.0.0.1:0"
-	open := false
-	monacoBase := os.Getenv("DOCTEST_MONACO_BASE")
-	if monacoBase == "" {
-		monacoBase = defaultMonacoBase
-	}
-	dir := ""
-	for i := 0; i < len(args); i++ {
-		a := args[i]
-		switch {
-		case a == "-h" || a == "--help":
+	for _, a := range args {
+		if a == "-h" || a == "--help" {
 			fmt.Fprint(io.Out(), uiUsage)
 			return nil
-		case a == "--open":
-			open = true
-		case a == "--monaco-base":
-			if i+1 >= len(args) {
-				return fmt.Errorf("--monaco-base needs a URL")
-			}
-			i++
-			monacoBase = args[i]
-		case strings.HasPrefix(a, "--monaco-base="):
-			monacoBase = strings.TrimPrefix(a, "--monaco-base=")
-		case a == "--addr":
-			if i+1 >= len(args) {
-				return fmt.Errorf("--addr needs a value")
-			}
-			i++
-			addr = args[i]
-		case strings.HasPrefix(a, "--addr="):
-			addr = strings.TrimPrefix(a, "--addr=")
-		case strings.HasPrefix(a, "-"):
-			return fmt.Errorf("unknown flag %s (see doctest ui --help)", a)
-		default:
-			if dir != "" {
-				return fmt.Errorf("unexpected argument %s", a)
-			}
-			dir = a
 		}
 	}
-	if dir == "" {
-		dir = "."
-	}
-	root, err := doctestTreeRoot(dir)
-	if err != nil {
-		return err
-	}
+	return runData(io, append(append([]string(nil), args...), "--web"))
+}
 
-	fmt.Fprintf(io.Err(), "capturing %s ...\n", root)
+// serveExplorer serves the page and its JSON API until the process is stopped.
+func serveExplorer(io stdio, payload dataPayload, addr string, open bool, monacoBase string) error {
 	var mu sync.Mutex
-	payload, err := capturePayload(root)
-	if err != nil {
-		return err
-	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
@@ -124,7 +82,7 @@ func runUI(io stdio, args []string) error {
 		enc.Encode(payload)
 	})
 	mux.HandleFunc("/api/refresh", func(w http.ResponseWriter, r *http.Request) {
-		next, refreshErr := capturePayload(root)
+		next, refreshErr := refreshPayload(payload)
 		if refreshErr != nil {
 			http.Error(w, refreshErr.Error(), 500)
 			return
@@ -150,12 +108,17 @@ func runUI(io stdio, args []string) error {
 	return srv.Serve(ln)
 }
 
-func capturePayload(root string) (map[string]any, error) {
-	results, err := capture.Capture(root, capture.Options{})
-	if err != nil {
-		return nil, err
+// refreshPayload re-captures the same roots (the page's Reload button).
+func refreshPayload(prev dataPayload) (dataPayload, error) {
+	roots := make([]string, 0, len(prev.Roots))
+	for _, r := range prev.Roots {
+		roots = append(roots, r.Root)
 	}
-	return map[string]any{"root": root, "nodes": results}, nil
+	results, err := capture.CaptureRoots(roots, capture.Options{})
+	if err != nil {
+		return prev, err
+	}
+	return dataPayload{Roots: results}, nil
 }
 
 func openBrowser(url string) {

@@ -85,7 +85,10 @@
     .p-head{padding:12px 16px 9px}.tabs{padding:0 12px}.rail{padding:10px 14px 8px;flex-wrap:nowrap;overflow-x:auto}
     .tools{padding:9px 14px}
   }
-  @container (max-width:659px){ .arrow{display:none} .lv{max-width:100%} .topbar .right code{display:none} }
+  @container (max-width:659px){
+    .arrow{display:none} .lv{max-width:100%} .topbar .right code{display:none}
+    .app:not(.has-sel) .panel{display:none}
+  }
 </style>
 </head>
 <body>
@@ -96,7 +99,7 @@
   </div>
   <div class="cols">
     <aside class="tree">
-      <div class="tree-h">Levels <span id="levelcount" style="font-weight:400;color:#9aa3af"></span></div>
+      <div class="tree-h"><span id="tree-label">Levels</span> <span id="levelcount" style="font-weight:400;color:#9aa3af"></span></div>
       <ul class="rows" id="rows"></ul>
     </aside>
     <section class="panel">
@@ -114,15 +117,50 @@
 (function () {
   "use strict";
 
-  var DATA = { root: "", nodes: [] };
-  var SEL = null, TAB = "ctx", DIFF = true, SIDE = null; // SIDE null = follow width
+  var DATA = { roots: [] };
+  var SEL = null;                 // {root: "<abs>", path: "<tree-relative>"}
+  var TAB = "ctx", DIFF = true, SIDE = null;
   var MONACO = { ready: false, base: "", diff: null, models: [], editors: [] };
 
   function el(t, c, h) { var e = document.createElement(t); if (c) e.className = c; if (h != null) e.innerHTML = h; return e; }
   function esc(s) { return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
-  function baseOf(p) { return p === "" ? "." : p.split("/").pop(); }
-  function parentOf(p) { if (p === "") return null; var i = p.lastIndexOf("/"); return i < 0 ? "" : p.slice(0, i); }
-  function nodeAt(p) { for (var i = 0; i < DATA.nodes.length; i++) if (DATA.nodes[i].snapshot.node === p) return DATA.nodes[i]; return null; }
+  function baseOf(p) { if (p === "") return "."; var a = p.split("/"); return a[a.length - 1]; }
+  // commonDir is the shared prefix of every root: `…/test/doctests` for four
+  // sibling trees. It answers "where did these come from" in one line.
+  function commonDir(roots) {
+    if (!roots.length) return "";
+    var dirs = roots.map(function (r) { return r.root.split("/").filter(Boolean); });
+    var out = [];
+    for (var i = 0; i < dirs[0].length; i++) {
+      var part = dirs[0][i];
+      for (var j = 1; j < dirs.length; j++) {
+        if (dirs[j][i] !== part) return "/" + out.join("/");
+      }
+      out.push(part);
+    }
+    return "/" + out.join("/");
+  }
+
+  function rootName(root) { var a = root.split("/").filter(Boolean); return a.length ? a[a.length - 1] : root; }
+  function parentPath(p) { if (p === "") return null; var i = p.lastIndexOf("/"); return i < 0 ? "" : p.slice(0, i); }
+
+  function entries() {
+    var out = [];
+    DATA.roots.forEach(function (r) {
+      (r.nodes || []).forEach(function (n) { out.push({ root: r, node: n }); });
+    });
+    return out;
+  }
+  function findNode(rootPath, nodePath) {
+    for (var i = 0; i < DATA.roots.length; i++) {
+      var r = DATA.roots[i];
+      if (r.root !== rootPath) continue;
+      for (var j = 0; j < (r.nodes || []).length; j++) {
+        if (r.nodes[j].snapshot.node === nodePath) return { root: r, node: r.nodes[j] };
+      }
+    }
+    return null;
+  }
   function counts(d) {
     if (!d) return "";
     return [d.added ? "+" + d.added : "", d.changed ? "~" + d.changed : "", d.removed ? "\u2212" + d.removed : ""]
@@ -132,7 +170,8 @@
   function sideBySide() { return SIDE === null ? (document.querySelector(".panel").clientWidth >= 600) : SIDE === "side"; }
 
   // Same rule as the server: compare TestingContext when either side has one,
-  // otherwise compare the Request (a level may not declare a context yet).
+  // otherwise compare the Request (a level that declares a context may not
+  // exist yet).
   function compareDocs(parent, node) {
     var pd = parent ? parent.snapshot.data : null;
     var cd = node.snapshot.data;
@@ -181,30 +220,26 @@
   function mountReadOnly(host, value) {
     if (!MONACO.ready) return false;
     var e = monaco.editor.create(host, {
-      value: value,
-      language: "json",
-      readOnly: true,
-      automaticLayout: true,
-      minimap: { enabled: false },
-      scrollBeyondLastLine: false,
-      wordWrap: "on",
-      fontSize: 12
+      value: value, language: "json", readOnly: true, automaticLayout: true,
+      minimap: { enabled: false }, scrollBeyondLastLine: false, wordWrap: "on", fontSize: 12
     });
     MONACO.editors.push(e);
     return true;
   }
 
-  function renderCtx(body, node) {
-    var parent = nodeAt(parentOf(node.snapshot.node));
-    var docs = compareDocs(parent, node);
+  function renderCtx(body, cur) {
+    var parent = findNode(cur.root.root, parentPath(cur.node.snapshot.node));
+    var docs = compareDocs(parent && parent.node, cur.node);
 
     var tools = el("div", "tools");
-    var sw = el("span", "sw" + (DIFF ? "" : " off"));
-    sw.appendChild(el("i"));
-    sw.appendChild(document.createTextNode("Diff with Parent"));
-    sw.onclick = function () { DIFF = !DIFF; draw(); };
-    tools.appendChild(sw);
-    if (DIFF) {
+    if (parent) {
+      var sw = el("span", "sw" + (DIFF ? "" : " off"));
+      sw.appendChild(el("i"));
+      sw.appendChild(document.createTextNode("Diff with Parent"));
+      sw.onclick = function () { DIFF = !DIFF; draw(); };
+      tools.appendChild(sw);
+    }
+    if (parent && DIFF) {
       var seg = el("span", "seg");
       [["side", "Side by side"], ["inline", "Inline"]].forEach(function (pair) {
         var b = el("button", sideBySide() === (pair[0] === "side") ? "on" : "", pair[1]);
@@ -213,20 +248,19 @@
       });
       tools.appendChild(seg);
     }
-    tools.appendChild(el("span", "run", "setup only \u00b7 " + (node.snapshot.duration_ms || 0) + "ms"));
+    tools.appendChild(el("span", "run", "setup only \u00b7 " + (cur.node.snapshot.duration_ms || 0) + "ms"));
     body.appendChild(tools);
 
-    if (DIFF) {
+    if (parent && DIFF) {
       var host = el("div", "editor");
       body.appendChild(host);
-      var mounted = mountDiff(host, docs.left, docs.right);
-      if (!mounted) {
+      if (!mountDiff(host, docs.left, docs.right)) {
         host.className = "";
         host.appendChild(el("pre", "fallback", esc(pretty(docs.right))));
       }
       body.appendChild(el("p", "dnote",
         (docs.what === "request" ? "This level declares no TestingContext yet, so the Request is what gets compared. " : "") +
-        "Setup chain only: no Run, no Assert. " + (node.snapshot.duration_ms || 0) + "ms."));
+        "Setup chain only: no Run, no Assert. " + (cur.node.snapshot.duration_ms || 0) + "ms."));
       return;
     }
 
@@ -238,30 +272,30 @@
     }
   }
 
-  function renderSetup(body, node) {
+  function renderSetup(body, cur) {
     var c = el("div", "chain");
     c.appendChild(el("h4", "", "Setup chain"));
     var ul = el("ul");
-    (node.snapshot.setup || []).forEach(function (p) { ul.appendChild(el("li", "", esc(p))); });
-    if (!(node.snapshot.setup || []).length) ul.appendChild(el("li", "", "(none)"));
+    (cur.node.snapshot.setup || []).forEach(function (p) { ul.appendChild(el("li", "", esc(p))); });
+    if (!(cur.node.snapshot.setup || []).length) ul.appendChild(el("li", "", "(none)"));
     c.appendChild(ul);
-    if ((node.snapshot.patches || []).length) {
+    if ((cur.node.snapshot.patches || []).length) {
       c.appendChild(el("h4", "", "Patches"));
       var pu = el("ul");
-      node.snapshot.patches.forEach(function (p) { pu.appendChild(el("li", "", esc(p))); });
+      cur.node.snapshot.patches.forEach(function (p) { pu.appendChild(el("li", "", esc(p))); });
       c.appendChild(pu);
     }
     c.appendChild(el("h4", "", "Cost"));
-    c.appendChild(el("div", "kv", (node.snapshot.duration_ms || 0) + "ms"));
-    if (node.snapshot.error) {
+    c.appendChild(el("div", "kv", (cur.node.snapshot.duration_ms || 0) + "ms"));
+    if (cur.node.snapshot.error) {
       c.appendChild(el("h4", "", "Error"));
-      c.appendChild(el("div", "kv", esc(node.snapshot.error)));
+      c.appendChild(el("div", "kv", esc(cur.node.snapshot.error)));
     }
     body.appendChild(c);
   }
 
-  function renderSpec(body, node) {
-    var specs = node.specs || [];
+  function renderSpec(body, cur) {
+    var specs = cur.node.specs || [];
     if (!specs.length) {
       body.appendChild(el("div", "empty",
         "No spec bound to this level. Add <code>verifies:</code> to its ASSERT.md frontmatter " +
@@ -296,66 +330,119 @@
     });
   }
 
-  function renderBody(node) {
+  function renderBody(cur) {
     disposeEditors();
     var body = document.getElementById("p-body");
     body.innerHTML = "";
     body.className = "p-body";
-    if (!node) { body.appendChild(el("div", "empty", "Select a level.")); return; }
-    if (TAB === "setup") return renderSetup(body, node);
-    if (TAB === "spec") return renderSpec(body, node);
+    if (!cur) {
+      body.appendChild(el("div", "empty", "Select a level."));
+      return;
+    }
+    if (TAB === "setup") return renderSetup(body, cur);
+    if (TAB === "spec") return renderSpec(body, cur);
 
     var rail = el("div", "rail");
     var chain = [];
-    for (var p = node.snapshot.node; p !== null; p = parentOf(p)) chain.unshift(p);
+    for (var p = cur.node.snapshot.node; p !== null; p = parentPath(p)) chain.unshift(p);
     chain.forEach(function (p, i) {
       if (i) rail.appendChild(el("span", "arrow", "\u203a"));
-      var n2 = nodeAt(p);
-      var label = counts(n2 && n2.diff);
+      var found = findNode(cur.root.root, p);
+      var label = counts(found && found.node.diff);
       var b = el("button", "lv" + (i === chain.length - 1 ? " on" : ""));
-      b.appendChild(el("span", "nm", esc(p === "" ? "." : p)));
+      b.appendChild(el("span", "nm", esc(p === "" ? rootName(cur.root.root) : p)));
       if (label) b.appendChild(el("b", "", label));
-      b.onclick = function () { SEL = p; draw(); };
+      b.onclick = function () { SEL = { root: cur.root.root, path: p }; draw(); };
       rail.appendChild(b);
     });
     body.appendChild(rail);
-    renderCtx(body, node);
+    renderCtx(body, cur);
+  }
+
+  function drawTree() {
+    var rows = document.getElementById("rows");
+    rows.innerHTML = "";
+    DATA.roots.forEach(function (r) {
+      var rootLevel = null;
+      (r.nodes || []).forEach(function (n) { if (n.snapshot.node === "") rootLevel = n; });
+
+      var head = el("li", "row root group" + (SEL && SEL.root === r.root && SEL.path === "" ? " sel" : ""));
+      head.style.paddingLeft = "10px";
+      head.title = r.root;
+      head.appendChild(el("span", "tw", "\u25be"));
+      head.appendChild(el("span", "nm", esc(rootName(r.root))));
+      var meta = el("span", "meta");
+      if (r.error) meta.textContent = "failed";
+      else meta.textContent = counts(rootLevel && rootLevel.diff);
+      head.appendChild(meta);
+      head.appendChild(el("span", "dot " + (r.error ? "bad" : (rootLevel && rootLevel.snapshot.data ? "ok" : ""))));
+      head.onclick = function () {
+        if (r.error) return;
+        SEL = { root: r.root, path: "" };
+        draw();
+      };
+      rows.appendChild(head);
+
+      if (r.error) {
+        var err = el("li", "row");
+        err.style.paddingLeft = "33px";
+        err.appendChild(el("span", "tw", " "));
+        err.appendChild(el("span", "nm", esc(r.error)));
+        err.style.color = "#aab1bb";
+        rows.appendChild(err);
+        return;
+      }
+      (r.nodes || []).forEach(function (n) {
+        var p = n.snapshot.node;
+        if (p === "") return;
+        var depth = p.split("/").length;
+        var li = el("li", "row" + (SEL && SEL.root === r.root && SEL.path === p ? " sel" : ""));
+        li.style.paddingLeft = (10 + depth * 13) + "px";
+        li.title = r.root + "/" + p;
+        li.appendChild(el("span", "tw", "\u2022"));
+        li.appendChild(el("span", "nm", esc(baseOf(p))));
+        var m = el("span", "meta");
+        m.textContent = counts(n.diff);
+        li.appendChild(m);
+        li.appendChild(el("span", "dot " + (n.snapshot.error ? "bad" : n.snapshot.data ? "ok" : "")));
+        li.onclick = function () { SEL = { root: r.root, path: p }; draw(); };
+        rows.appendChild(li);
+      });
+    });
   }
 
   function draw() {
     disposeEditors();
-    var rows = document.getElementById("rows");
-    rows.innerHTML = "";
-    DATA.nodes.forEach(function (n) {
-      var p = n.snapshot.node;
-      var depth = p === "" ? 0 : p.split("/").length;
-      var li = el("li", "row" + (p === "" ? " root" : "") + (p === SEL ? " sel" : ""));
-      li.style.paddingLeft = (10 + depth * 13) + "px";
-      li.title = p === "" ? "." : p;
-      li.appendChild(el("span", "tw", n.snapshot.data ? "\u2022" : "\u25cb"));
-      li.appendChild(el("span", "nm", esc(p === "" ? "." : baseOf(p))));
-      var right = el("span", "meta");
-      right.textContent = counts(n.diff);
-      li.appendChild(right);
-      li.appendChild(el("span", "dot " + (n.snapshot.error ? "bad" : n.snapshot.data ? "ok" : "")));
-      li.onclick = function () { SEL = p; draw(); };
-      rows.appendChild(li);
-    });
-    document.getElementById("levelcount").textContent = "(" + DATA.nodes.length + ")";
+    drawTree();
 
-    var node = SEL === null ? null : nodeAt(SEL);
-    document.getElementById("p-path").textContent = node ? (node.snapshot.node === "" ? "." : node.snapshot.node) : "";
-    document.getElementById("p-title").textContent = node ? (node.snapshot.node === "" ? "tree root" : baseOf(node.snapshot.node)) : "";
+    var levelCount = 0;
+    DATA.roots.forEach(function (r) { levelCount += (r.nodes || []).length; });
+    document.getElementById("levelcount").textContent = "(" + DATA.roots.length + ")";
+    document.getElementById("tree-label").textContent = DATA.roots.length === 1 ? "Levels" : "Roots";
+    document.getElementById("meta").textContent =
+      DATA.roots.length + (DATA.roots.length === 1 ? " root" : " roots") + " \u00b7 " + levelCount + " levels";
+    document.getElementById("root").textContent = commonDir(DATA.roots);
+
+    var cur = SEL ? findNode(SEL.root, SEL.path) : null;
+    var app = document.querySelector(".app");
+    if (cur) app.classList.add("has-sel"); else app.classList.remove("has-sel");
+
+    document.getElementById("p-path").textContent = cur
+      ? (rootName(cur.root.root) + (cur.node.snapshot.node === "" ? "" : " / " + cur.node.snapshot.node))
+      : "";
+    document.getElementById("p-title").textContent = cur
+      ? (cur.node.snapshot.node === "" ? rootName(cur.root.root) : baseOf(cur.node.snapshot.node))
+      : "";
     var chip = document.getElementById("p-chip");
-    chip.textContent = node && node.snapshot.data ? "has data" : "no data";
-    chip.className = "chip " + (node && node.snapshot.data ? "ok" : "");
-    chip.style.display = node ? "" : "none";
+    chip.textContent = cur && cur.node.snapshot.data ? "has data" : "no data";
+    chip.className = "chip " + (cur && cur.node.snapshot.data ? "ok" : "");
+    chip.style.display = cur ? "" : "none";
     var err = document.getElementById("p-err");
-    err.textContent = node && node.snapshot.error ? "error" : "";
-    err.className = "chip " + (node && node.snapshot.error ? "bad" : "");
-    err.style.display = node && node.snapshot.error ? "" : "none";
+    err.textContent = cur && cur.node.snapshot.error ? "error" : "";
+    err.className = "chip " + (cur && cur.node.snapshot.error ? "bad" : "");
+    err.style.display = cur && cur.node.snapshot.error ? "" : "none";
     renderTabs();
-    renderBody(node);
+    renderBody(cur);
     setModeBadge();
   }
 
@@ -380,14 +467,19 @@
   fetch("/api/config").then(function (r) { return r.json(); }).then(function (cfg) {
     fetch("/api/nodes").then(function (r) { return r.json(); }).then(function (d) {
       DATA = d;
-      document.getElementById("root").textContent = d.root || "";
-      document.getElementById("meta").textContent = (d.nodes || []).length + " levels";
-      SEL = (d.nodes && d.nodes.length) ? d.nodes[d.nodes.length - 1].snapshot.node : null;
-      // Deep links: ?node=<path>&tab=ctx|setup|spec
+      // Deep links: ?root=<abs>&node=<path>&tab=ctx|setup|spec&side=inline
       var q = new URLSearchParams(location.search);
-      if (q.has("node")) SEL = q.get("node");
+      if (q.has("root") && q.has("node")) {
+        SEL = { root: q.get("root"), path: q.get("node") };
+      } else if (document.querySelector(".panel").clientWidth >= 600 && (d.roots || []).length) {
+        // Wide: pre-select the first level so the panel is not empty.
+        // Narrow: leave nothing selected — the sheet would cover the tree, and
+        // the tree (now grouped by root) is the thing to read first.
+        var r0 = d.roots[0];
+        if ((r0.nodes || []).length) SEL = { root: r0.root, path: r0.nodes[0].snapshot.node };
+      }
       if (q.has("tab")) TAB = q.get("tab");
-      if (q.has("side") && q.get("side") === "inline") SIDE = "inline";
+      if (q.get("side") === "inline") SIDE = "inline";
       draw();
       initMonaco(cfg.monacoBase);
     });

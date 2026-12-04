@@ -46,10 +46,16 @@ runs that chain per level and prints the result; `ui` serves the same thing
 with a diff editor.
 
 ```sh
-doctest data ./test/doctests/GeneratePayments          # table: level, cost, +add ~chg -del
-doctest data ./test/doctests/GeneratePayments --json   # snapshots, each with its parent diff
-doctest ui   ./test/doctests/GeneratePayments --open    # tree + Testing Context diff
+doctest data ./test/doctests/GeneratePayments        # table: level, cost, +add ~chg -del
+doctest data ./test/doctests/... --json             # every tree under a path, grouped by root
+doctest data ./test/doctests/... --web --open       # same, in the explorer (blocks; ctrl-c)
+doctest ui   ./test/doctests/GeneratePayments       # alias for `data <dir> --web`
 ```
+
+`./...` uses the same discovery as `test`/`vet`/`list`. A tree inside another
+tree is skipped with a `warning:` on stderr (the outer tree already covers it).
+`--json` reports `{"roots":[{"root":…,"nodes":[…]}]}`; a tree that fails to
+capture is kept with `error` so the page shows the hole instead of dropping it.
 
 The explorer has three tabs per level: **Setup** (the chain that ran), **Testing
 Context** (Monaco diff editor against the level above — side by side, or inline

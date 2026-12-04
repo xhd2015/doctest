@@ -121,12 +121,82 @@ type Options struct {
 	W io.Writer
 }
 
-// Capture runs every node and returns one result per level, parent-linked.
+// RootResult is one tree's capture outcome.
 //
-// A level whose setup chain fails still gets a result, with Snapshot.Error
-// set: a broken branch should show up as a hole in the tree, not abort the
-// whole view.
+// A tree that cannot be captured at all (not a module, no DOCTEST.md, a broken
+// root document) is reported with Error instead of aborting the batch: with
+// `doctest data ./...`, one bad tree must not hide the other nine.
+type RootResult struct {
+	// Root is the absolute tree root.
+	Root string `json:"root"`
+
+	// Error is set when this tree produced no nodes at all.
+	Error string `json:"error,omitempty"`
+
+	// Nodes are the captured levels, root level first.
+	Nodes []Result `json:"nodes"`
+}
+
+// Capture runs every node of one tree and returns one result per level,
+// parent-linked.
 func Capture(root string, opts Options) ([]Result, error) {
+	roots, err := CaptureRoots([]string{root}, opts)
+	if err != nil {
+		return nil, err
+	}
+	return roots[0].Nodes, nil
+}
+
+// CaptureRoots captures several trees, sharing one throwaway work directory per
+// module root.
+//
+// Sharing matters: the work directory is created and removed per call, so N
+// sequential Capture calls would keep deleting each other's tree.
+func CaptureRoots(roots []string, opts Options) ([]RootResult, error) {
+	workDirs := make(map[string]string) // module root → work dir
+	cleanups := make(map[string]bool)
+	os.Setenv(core.EnvCapture, "1")
+	defer os.Unsetenv(core.EnvCapture)
+
+	results := make([]RootResult, 0, len(roots))
+	for i, root := range roots {
+		absRoot, err := filepath.Abs(root)
+		if err != nil {
+			results = append(results, RootResult{Root: root, Error: err.Error()})
+			continue
+		}
+		modRoot, _, ok := core.FindModuleRoot(absRoot)
+		if !ok {
+			results = append(results, RootResult{Root: absRoot, Error: "not inside a Go module"})
+			continue
+		}
+		work, ok := workDirs[modRoot]
+		if !ok {
+			work = filepath.Join(modRoot, ".doctest-capture", fmt.Sprintf("run-%d", os.Getpid()))
+			workDirs[modRoot] = work
+			if err := os.MkdirAll(work, 0o755); err != nil {
+				return nil, err
+			}
+			if !opts.Keep && !cleanups[modRoot] {
+				cleanups[modRoot] = true
+				mod := modRoot
+				defer os.RemoveAll(filepath.Join(mod, ".doctest-capture"))
+			}
+		}
+		nodes, err := captureOne(absRoot, filepath.Join(work, fmt.Sprintf("%02d-%s", i, slug(baseName(absRoot)))), opts)
+		if err != nil {
+			results = append(results, RootResult{Root: absRoot, Error: err.Error()})
+			continue
+		}
+		results = append(results, RootResult{Root: absRoot, Nodes: nodes})
+	}
+	return results, nil
+}
+
+func baseName(p string) string { return filepath.Base(p) }
+
+// captureOne captures every level of one tree into work.
+func captureOne(root, work string, opts Options) ([]Result, error) {
 	root, err := filepath.Abs(root)
 	if err != nil {
 		return nil, err
@@ -135,21 +205,7 @@ func Capture(root string, opts Options) ([]Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	modRoot, _, ok := core.FindModuleRoot(root)
-	if !ok {
-		return nil, fmt.Errorf("%s is not inside a Go module", root)
-	}
-
-	work := filepath.Join(modRoot, ".doctest-capture", fmt.Sprintf("run-%d", os.Getpid()))
-	if err := os.MkdirAll(work, 0o755); err != nil {
-		return nil, err
-	}
-	if !opts.Keep {
-		defer os.RemoveAll(filepath.Join(modRoot, ".doctest-capture"))
-	}
-
-	os.Setenv(core.EnvCapture, "1")
-	defer os.Unsetenv(core.EnvCapture)
+	modRoot, _, _ := core.FindModuleRoot(root)
 
 	doctestMD, err := os.ReadFile(filepath.Join(root, "DOCTEST.md"))
 	if err != nil {
@@ -158,7 +214,7 @@ func Capture(root string, opts Options) ([]Result, error) {
 
 	var results []Result
 	for i, n := range nodes {
-		dir := filepath.Join(work, fmt.Sprintf("%02d-%s", i, slug(n.Path)))
+		dir := filepath.Join(work, fmt.Sprintf("level-%02d-%s", i, slug(n.Path)))
 		if err := writeTree(dir, root, n, doctestMD); err != nil {
 			return nil, err
 		}
