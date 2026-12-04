@@ -26,7 +26,7 @@ Options:
   --monaco-base URL       Monaco AMD base (default the jsDelivr CDN; also
                           DOCTEST_MONACO_BASE). Point it at a local mirror offline.
   --open                  Open the page in the browser
-  -h, --help        Show this help
+  -h, --help              Show this help
 `
 
 //go:embed ui_page.html
