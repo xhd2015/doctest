@@ -1,0 +1,12 @@
+{
+  "title": "Second user is visible",
+  "summary": "A level that adds a user makes it visible to the next level.",
+  "backend": {
+    "constraints": [
+      {
+        "constraint": "两个用户都出现在 TestingContext 中",
+        "level": "must"
+      }
+    ]
+  }
+}

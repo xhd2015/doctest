@@ -29,23 +29,33 @@ func runData(io stdio, args []string) error {
 	jsonOut := false
 	verbose := false
 	keep := false
-	for _, a := range args {
-		switch a {
-		case "-h", "--help":
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "-h" || a == "--help":
 			fmt.Fprint(io.Out(), dataUsage)
 			return nil
-		case "--json":
+		case a == "--json":
 			jsonOut = true
-		case "-v", "--verbose":
+		case a == "-v" || a == "--verbose":
 			verbose = true
-		case "--keep":
+		case a == "--keep":
 			keep = true
-		case "":
+		case a == "--out":
+			if i+1 >= len(args) {
+				return fmt.Errorf("--out needs a file path")
+			}
+			i++
+			outPath = args[i]
+			jsonOut = true
+		case strings.HasPrefix(a, "--out="):
+			outPath = strings.TrimPrefix(a, "--out=")
+			jsonOut = true
+		case strings.HasPrefix(a, "-") && a != "":
+			return fmt.Errorf("unknown flag %s (see doctest data --help)", a)
+		case a == "":
 			continue
 		default:
-			if strings.HasPrefix(a, "-") {
-				return fmt.Errorf("unknown flag %s (see doctest data --help)", a)
-			}
 			if dir != "" {
 				return fmt.Errorf("unexpected argument %s", a)
 			}

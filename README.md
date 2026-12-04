@@ -51,6 +51,15 @@ doctest data ./test/doctests/GeneratePayments --json   # snapshots, each with it
 doctest ui   ./test/doctests/GeneratePayments --open    # tree + Testing Context diff
 ```
 
+The explorer has three tabs per level: **Setup** (the chain that ran), **Testing
+Context** (Monaco diff editor against the level above — side by side, or inline
+on a narrow window; the toggle is in the toolbar), and **Spec** (every spec the
+level's `ASSERT.md` frontmatter `verifies:`).
+
+Monaco is loaded from the jsDelivr CDN. Offline, point `--monaco-base` (or
+`DOCTEST_MONACO_BASE`) at a local mirror; without it the page falls back to
+plain JSON and says so in the header.
+
 Capture runs **Setup only**: `Run` and `Assert` exist but are never called, so
 no service, DB or network is involved. Each level is executed through the
 ordinary runner, so the project's `test.config.json` (pre_test, mock_rules,

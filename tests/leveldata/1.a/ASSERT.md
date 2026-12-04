@@ -1,3 +1,8 @@
+---
+verifies:
+  - .specs/demo/1.a
+---
+
 # Leaf
 
 ```go

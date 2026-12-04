@@ -40,6 +40,9 @@ type Node struct {
 type Result struct {
 	Snapshot *nodedata.Snapshot `json:"snapshot"`
 	Diff     *nodedata.Diff     `json:"diff,omitempty"`
+	// Specs are the spec documents this level claims to verify, from the
+	// ASSERT.md frontmatter (datamock's verifies: convention).
+	Specs []SpecRef `json:"specs,omitempty"`
 }
 
 // DiscoverNodes lists the tree levels that carry a SETUP.md, root first.
@@ -185,7 +188,11 @@ func Capture(root string, opts Options) ([]Result, error) {
 		if opts.W != nil {
 			fmt.Fprintf(opts.W, "  %s\n", displayPath(n.Path))
 		}
-		results = append(results, Result{Snapshot: snap})
+		levelDir := root
+		if n.Path != "" {
+			levelDir = filepath.Join(root, filepath.FromSlash(n.Path))
+		}
+		results = append(results, Result{Snapshot: snap, Specs: loadSpecs(modRoot, root, levelDir)})
 	}
 
 	linkParents(results)

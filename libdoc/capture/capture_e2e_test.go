@@ -45,6 +45,9 @@ func TestCaptureLevels(t *testing.T) {
 	if leaf.Diff == nil || leaf.Diff.Added != 1 || leaf.Diff.Changed != 0 || leaf.Diff.Removed != 0 {
 		t.Fatalf("1.a diff = %+v, want +1", leaf.Diff)
 	}
+	if len(leaf.Specs) != 1 || leaf.Specs[0].Path != ".specs/demo/1.a" || leaf.Specs[0].Error != "" {
+		t.Fatalf("specs = %+v, want the demo spec bound to 1.a", leaf.Specs)
+	}
 	if got := leaf.Diff.Changes[0].Path; got != "Users[1]" {
 		t.Fatalf("diff path = %q, want Users[1]", got)
 	}

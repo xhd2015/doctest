@@ -22,18 +22,29 @@ level its TestingContext compared with the level above (side by side, or inline
 on narrow screens).
 
 Options:
-  --addr HOST:PORT  Listen address (default 127.0.0.1:0)
-  --open            Open the page in the browser
+  --addr HOST:PORT        Listen address (default 127.0.0.1:0)
+  --monaco-base URL       Monaco AMD base (default the jsDelivr CDN; also
+                          DOCTEST_MONACO_BASE). Point it at a local mirror offline.
+  --open                  Open the page in the browser
   -h, --help        Show this help
 `
 
 //go:embed ui_page.html
 var uiFS embed.FS
 
+// defaultMonacoBase is the AMD loader root for the diff editor. The page falls
+// back to plain JSON if it cannot be fetched, so an offline machine still gets
+// readable data.
+const defaultMonacoBase = "https://cdn.jsdelivr.net/npm/monaco-editor@0.52.2/min/vs"
+
 // runUI implements `doctest ui`.
 func runUI(io stdio, args []string) error {
 	addr := "127.0.0.1:0"
 	open := false
+	monacoBase := os.Getenv("DOCTEST_MONACO_BASE")
+	if monacoBase == "" {
+		monacoBase = defaultMonacoBase
+	}
 	dir := ""
 	for i := 0; i < len(args); i++ {
 		a := args[i]
@@ -43,6 +54,14 @@ func runUI(io stdio, args []string) error {
 			return nil
 		case a == "--open":
 			open = true
+		case a == "--monaco-base":
+			if i+1 >= len(args) {
+				return fmt.Errorf("--monaco-base needs a URL")
+			}
+			i++
+			monacoBase = args[i]
+		case strings.HasPrefix(a, "--monaco-base="):
+			monacoBase = strings.TrimPrefix(a, "--monaco-base=")
 		case a == "--addr":
 			if i+1 >= len(args) {
 				return fmt.Errorf("--addr needs a value")
@@ -89,6 +108,11 @@ func runUI(io stdio, args []string) error {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
 		w.Write(b)
+	})
+	mux.HandleFunc("/api/config", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		json.NewEncoder(w).Encode(map[string]string{"monacoBase": monacoBase})
 	})
 	mux.HandleFunc("/api/nodes", func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
