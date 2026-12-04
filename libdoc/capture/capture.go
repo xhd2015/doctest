@@ -1,0 +1,286 @@
+// Package capture turns a doctest tree into per-level data snapshots.
+//
+// A doctest tree already says what each level declares (its SETUP.md chain);
+// capture makes that visible. For every directory that carries a SETUP.md it
+// builds a throwaway copy of the tree whose leaf is that directory, runs it
+// through the ordinary doctest runner with capture switched on (the generated
+// test stops after the setup chain), and reads the JSON back.
+//
+// Running through the ordinary runner is deliberate: the tree's module,
+// test.config.json (pre_test, mock_rules, xgo instrumentation) and build cache
+// are exactly what make a setup chain executable. A private go test invocation
+// would drift from `doctest test` and quietly capture a different world.
+package capture
+
+import (
+	"bytes"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"github.com/xhd2015/doctest/libdoc/core"
+	"github.com/xhd2015/doctest/libdoc/nodedata"
+	"github.com/xhd2015/doctest/libdoc/runner"
+)
+
+// Node is one directory of the tree that declares data.
+type Node struct {
+	// Path is the tree-relative directory, "" for the root.
+	Path string
+
+	// Setup is the SETUP.md chain that applies to this node, root first, as
+	// tree-relative paths.
+	Setup []string
+}
+
+// Result is one captured level, already compared with its parent.
+type Result struct {
+	Snapshot *nodedata.Snapshot `json:"snapshot"`
+	Diff     *nodedata.Diff     `json:"diff,omitempty"`
+}
+
+// DiscoverNodes lists the tree levels that carry a SETUP.md, root first.
+//
+// A directory may be both a leaf and the parent of deeper levels (doctest
+// allows a parent leaf), so the walk keeps descending. Fixture directories are
+// skipped by name (testdata, vendor, dot directories).
+func DiscoverNodes(root string) ([]Node, error) {
+	root, err := filepath.Abs(root)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := os.Stat(filepath.Join(root, "DOCTEST.md")); err != nil {
+		return nil, fmt.Errorf("%s is not a doctest tree (no DOCTEST.md)", root)
+	}
+
+	var nodes []Node
+	var walk func(dir, rel string, chain []string) error
+	walk = func(dir, rel string, chain []string) error {
+		next := chain
+		if _, err := os.Stat(filepath.Join(dir, "SETUP.md")); err == nil {
+			next = append(append([]string(nil), chain...), joinRel(rel, "SETUP.md"))
+			nodes = append(nodes, Node{Path: rel, Setup: next})
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			return err
+		}
+		for _, e := range entries {
+			name := e.Name()
+			if !e.IsDir() || skipDir(name) {
+				continue
+			}
+			if err := walk(filepath.Join(dir, name), joinRel(rel, name), next); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if err := walk(root, "", nil); err != nil {
+		return nil, err
+	}
+	// The root is always a level, even without a SETUP.md: it anchors the tree
+	// and makes "this level declares nothing" visible instead of absent.
+	if len(nodes) == 0 || nodes[0].Path != "" {
+		nodes = append([]Node{{Path: ""}}, nodes...)
+	}
+	sort.SliceStable(nodes, func(i, j int) bool { return nodes[i].Path < nodes[j].Path })
+	return nodes, nil
+}
+
+func skipDir(name string) bool {
+	switch name {
+	case "testdata", "vendor", "node_modules", ".git", ".doctest-capture":
+		return true
+	}
+	return strings.HasPrefix(name, ".")
+}
+
+func joinRel(dir, name string) string {
+	if dir == "" {
+		return name
+	}
+	return dir + "/" + name
+}
+
+// Options tunes a capture run.
+type Options struct {
+	// Keep leaves the temporary tree on disk for debugging.
+	Keep bool
+
+	// Verbose echoes the runner output of every node.
+	Verbose bool
+
+	// W is the progress writer; nil discards progress.
+	W io.Writer
+}
+
+// Capture runs every node and returns one result per level, parent-linked.
+//
+// A level whose setup chain fails still gets a result, with Snapshot.Error
+// set: a broken branch should show up as a hole in the tree, not abort the
+// whole view.
+func Capture(root string, opts Options) ([]Result, error) {
+	root, err := filepath.Abs(root)
+	if err != nil {
+		return nil, err
+	}
+	nodes, err := DiscoverNodes(root)
+	if err != nil {
+		return nil, err
+	}
+	modRoot, _, ok := core.FindModuleRoot(root)
+	if !ok {
+		return nil, fmt.Errorf("%s is not inside a Go module", root)
+	}
+
+	work := filepath.Join(modRoot, ".doctest-capture", fmt.Sprintf("run-%d", os.Getpid()))
+	if err := os.MkdirAll(work, 0o755); err != nil {
+		return nil, err
+	}
+	if !opts.Keep {
+		defer os.RemoveAll(filepath.Join(modRoot, ".doctest-capture"))
+	}
+
+	os.Setenv(core.EnvCapture, "1")
+	defer os.Unsetenv(core.EnvCapture)
+
+	doctestMD, err := os.ReadFile(filepath.Join(root, "DOCTEST.md"))
+	if err != nil {
+		return nil, err
+	}
+
+	var results []Result
+	for i, n := range nodes {
+		dir := filepath.Join(work, fmt.Sprintf("%02d-%s", i, slug(n.Path)))
+		if err := writeTree(dir, root, n, doctestMD); err != nil {
+			return nil, err
+		}
+		// One output directory per level: the generated test writes exactly one
+		// snapshot.json, so the driver never has to guess a file name.
+		outDir := filepath.Join(dir, ".capture-out")
+		if err := os.MkdirAll(outDir, 0o755); err != nil {
+			return nil, err
+		}
+		os.Setenv(nodedata.EnvCaptureOut, outDir)
+		var out bytes.Buffer
+		runErr := runner.TestWithWriters([]string{dir, "-count=1"}, io.Discard, &out)
+		if opts.Verbose {
+			fmt.Fprintf(opts.W, "capture %s\n%s\n", displayPath(n.Path), out.String())
+		}
+		snap, readErr := nodedata.ReadFile(filepath.Join(outDir, "snapshot.json"))
+		if readErr == nil && runErr != nil {
+			snap.Error = firstLine(out.String())
+		}
+		if readErr != nil {
+			snap = &nodedata.Snapshot{Node: n.Path, Setup: n.Setup}
+			snap.Error = firstLine(out.String())
+			if snap.Error == "" && runErr != nil {
+				snap.Error = runErr.Error()
+			}
+		}
+		if opts.W != nil {
+			fmt.Fprintf(opts.W, "  %s\n", displayPath(n.Path))
+		}
+		results = append(results, Result{Snapshot: snap})
+	}
+
+	linkParents(results)
+	return results, nil
+}
+
+// linkParents fills Diff on every result by comparing it with the nearest
+// ancestor that was captured before it.
+func linkParents(results []Result) {
+	byPath := make(map[string]*Result, len(results))
+	for i := range results {
+		byPath[results[i].Snapshot.Node] = &results[i]
+	}
+	for i := range results {
+		r := &results[i]
+		parent, ok := byPath[parentOf(r.Snapshot.Node)]
+		if !ok {
+			continue // root: there is no level above
+		}
+		d, err := nodedata.CompareSnapshots(parent.Snapshot, r.Snapshot)
+		if err != nil {
+			continue
+		}
+		r.Diff = d
+	}
+}
+
+func parentOf(node string) string {
+	if node == "" {
+		return ""
+	}
+	i := strings.LastIndex(node, "/")
+	if i < 0 {
+		return ""
+	}
+	return node[:i]
+}
+
+// writeTree materialises one capture tree: the root DOCTEST.md, the node's
+// SETUP.md chain, and a synthetic ASSERT.md so the runner sees an ordinary
+// leaf. The assert never runs (capture stops before Run/Assert).
+func writeTree(dir, root string, n Node, doctestMD []byte) error {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(dir, "DOCTEST.md"), doctestMD, 0o644); err != nil {
+		return err
+	}
+	for _, rel := range n.Setup {
+		src := filepath.Join(root, filepath.FromSlash(rel))
+		dst := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			return err
+		}
+		b, err := os.ReadFile(src)
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(dst, b, 0o644); err != nil {
+			return err
+		}
+	}
+	leafDir := dir
+	if n.Path != "" {
+		leafDir = filepath.Join(dir, filepath.FromSlash(n.Path))
+	}
+	if err := os.MkdirAll(leafDir, 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(leafDir, "ASSERT.md"), []byte(syntheticAssert), 0o644)
+}
+
+const syntheticAssert = "# Capture\n\n```go\n" +
+	"import (\n\t\"testing\"\n\n\t\"github.com/xhd2015/doctest/session\"\n)\n\n" +
+	"func Assert(t *testing.T, d *session.Doctest, req *Request, resp *Response, err error) {}\n```\n"
+
+func slug(p string) string {
+	if p == "" {
+		return "root"
+	}
+	s := strings.ReplaceAll(p, "/", "-")
+	return strings.ReplaceAll(s, "@", "-")
+}
+
+func displayPath(p string) string {
+	if p == "" {
+		return ". (root)"
+	}
+	return p
+}
+
+func firstLine(s string) string {
+	s = strings.TrimSpace(s)
+	if i := strings.IndexByte(s, '\n'); i >= 0 {
+		s = s[:i]
+	}
+	return strings.TrimSpace(s)
+}

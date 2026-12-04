@@ -7,6 +7,7 @@ import (
 	"go/token"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -19,7 +20,11 @@ func AssembleTestSource(tc TreeCase, compileOnly bool, pkgName string, docTestRo
 	buf.WriteString("\n\n")
 
 	imports := collectImports(tc.SetupFiles, tc.AssertFile.GoBlock)
-	for _, pkg := range []string{"testing", "syscall", sessionImportPath} {
+	extra := []string{"testing", "syscall", sessionImportPath}
+	if tc.Capture {
+		extra = append(extra, "encoding/json", "os", "path/filepath", "time")
+	}
+	for _, pkg := range extra {
 		if _, ok := imports[pkg]; !ok {
 			imports[pkg] = &ImportSpec{Path: pkg}
 		}
@@ -70,6 +75,9 @@ func AssembleTestSource(tc TreeCase, compileOnly bool, pkgName string, docTestRo
 	buf.WriteString("\tRun := run\n")
 
 	buf.WriteString("\treq := &Request{}\n")
+	if tc.Capture {
+		buf.WriteString("\tstart := time.Now()\n")
+	}
 	if err := writeSetupCalls(&buf, tc.SetupFiles); err != nil {
 		return "", err
 	}
@@ -98,6 +106,17 @@ func AssembleTestSource(tc TreeCase, compileOnly bool, pkgName string, docTestRo
 		buf.WriteString("}\n")
 		return buf.String(), nil
 	}
+	if tc.Capture {
+		writeCaptureBlock(&buf, tc, "req")
+		buf.WriteString("\t_ = req\n")
+		buf.WriteString("\t_ = run\n")
+		buf.WriteString("\t_ = assert\n")
+		buf.WriteString("\tvar resp *Response\n")
+		buf.WriteString("\t_ = resp\n")
+		buf.WriteString("}\n")
+		return buf.String(), nil
+	}
+
 	buf.WriteString("\tresp, runErr := run(t, d, req)\n")
 	buf.WriteString("\tassert(t, d, req, resp, runErr)\n")
 	buf.WriteString("}\n")
@@ -605,6 +624,38 @@ func writeFuncClosure(buf *strings.Builder, name string, fn FuncSnippet) {
 		results = " " + results
 	}
 	buf.WriteString(fmt.Sprintf("\t%s := func(%s)%s %s\n", name, fn.Params, results, fn.Body))
+}
+
+// writeCaptureBlock emits the snapshot write for `doctest data`.
+//
+// It is stdlib-only on purpose: the generated test then needs nothing beyond
+// the session module the harness already injects, so a consumer repo does not
+// have to pin a newer doctest just to run a capture.
+func writeCaptureBlock(buf *strings.Builder, tc TreeCase, reqVar string) {
+	setup := make([]string, 0, len(tc.SetupFiles))
+	for _, doc := range tc.SetupFiles {
+		setup = append(setup, doc.Path)
+	}
+	buf.WriteString("\tdir := os.Getenv(\"DOCTEST_CAPTURE_OUT\")\n")
+	buf.WriteString("\tif dir == \"\" {\n")
+	buf.WriteString("\t\tt.Fatal(\"DOCTEST_CAPTURE_OUT is not set\")\n")
+	buf.WriteString("\t}\n")
+	buf.WriteString("\tsnapshot, err := json.MarshalIndent(map[string]interface{}{\n")
+	buf.WriteString("\t\t\"node\":        " + strconv.Quote(tc.Path) + ",\n")
+	buf.WriteString("\t\t\"setup\":       " + goStringSliceLiteral(setup) + ",\n")
+	buf.WriteString("\t\t\"data\":        d.Data(),\n")
+	buf.WriteString("\t\t\"request\":     " + reqVar + ",\n")
+	buf.WriteString("\t\t\"duration_ms\": time.Since(start).Milliseconds(),\n")
+	buf.WriteString("\t}, \"\", \"  \")\n")
+	buf.WriteString("\tif err != nil {\n")
+	buf.WriteString("\t\tt.Fatalf(\"capture: %v\", err)\n")
+	buf.WriteString("\t}\n")
+	buf.WriteString("\tif err := os.MkdirAll(dir, 0o755); err != nil {\n")
+	buf.WriteString("\t\tt.Fatalf(\"capture: %v\", err)\n")
+	buf.WriteString("\t}\n")
+	buf.WriteString("\tif err := os.WriteFile(filepath.Join(dir, \"snapshot.json\"), snapshot, 0o644); err != nil {\n")
+	buf.WriteString("\t\tt.Fatalf(\"capture: %v\", err)\n")
+	buf.WriteString("\t}\n")
 }
 
 func writeIndented(buf *strings.Builder, s string) {

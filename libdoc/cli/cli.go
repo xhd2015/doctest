@@ -28,6 +28,8 @@ Commands:
   build <dir>
   test <dir>
   list [<pattern>...]
+  data <dir> [--json] [--out FILE]
+  ui [<dir>] [--addr HOST:PORT] [--open]
   edit <leaf-path> [--add-label NAME] [--add-explanation TEXT]
   cache [--clean] [--dry-run]
 
@@ -432,6 +434,10 @@ func run(io stdio, args []string) error {
 		return runSkills(io, args[1:])
 	case "metrics":
 		return runMetrics(io, args[1:])
+	case "data":
+		return runData(io, args[1:])
+	case "ui":
+		return runUI(io, args[1:])
 	case "cache":
 		return runCache(io, args[1:])
 	default:

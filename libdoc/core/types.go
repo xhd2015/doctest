@@ -66,6 +66,11 @@ type TreeCase struct {
 	AssertFile  AssertDocument
 	Labels      []string
 	Explanation string
+
+	// Capture marks a case generated for `doctest data`: the test runs the
+	// setup chain and writes the session data to DOCTEST_CAPTURE_OUT instead
+	// of calling Run and Assert. See libdoc/capture.
+	Capture bool
 }
 
 // SkippedCase records a labeled leaf omitted from a discovery-mode test run.

@@ -22,4 +22,8 @@ type Doctest struct {
 	DOCTEST_SESSION_ID string
 	// Metrics carries nest attribution and sink for this leaf invocation.
 	Metrics Metrics
+
+	// data is the per-level TestingContext declared by the SETUP chain.
+	// See data.go: it is untyped on purpose and belongs to one leaf run.
+	data any
 }

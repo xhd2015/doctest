@@ -273,7 +273,11 @@ func AssembleUnifiedLeafSource(tc TreeCase, compileOnly bool, pkgName, docTestRo
 	buf.WriteString("\n\n")
 
 	importsMap := collectImports(leafDocs, tc.AssertFile.GoBlock)
-	for _, pkg := range []string{"testing", "syscall", sessionImportPath} {
+	captureImports := []string{"testing", "syscall", sessionImportPath}
+	if tc.Capture {
+		captureImports = append(captureImports, "encoding/json", "os", "path/filepath", "time")
+	}
+	for _, pkg := range captureImports {
 		if _, ok := importsMap[pkg]; !ok {
 			importsMap[pkg] = &ImportSpec{Path: pkg}
 		}
@@ -322,6 +326,9 @@ func AssembleUnifiedLeafSource(tc TreeCase, compileOnly bool, pkgName, docTestRo
 	buf.WriteString(rootAlias)
 	buf.WriteString(".Run\n")
 	buf.WriteString(fmt.Sprintf("\treq := &%s.Request{}\n", rootAlias))
+	if tc.Capture {
+		buf.WriteString("\tstart := time.Now()\n")
+	}
 
 	for i, doc := range rootDocs {
 		if doc.GoBlock == nil || doc.GoBlock.Setup == nil {
@@ -404,6 +411,20 @@ func AssembleUnifiedLeafSource(tc TreeCase, compileOnly bool, pkgName, docTestRo
 		buf.WriteString("\tvar runErr error\n")
 		buf.WriteString("\t_ = resp\n")
 		buf.WriteString("\t_ = runErr\n")
+		buf.WriteString("}\n")
+		return buf.String(), nil
+	}
+
+	if tc.Capture {
+		// Same setup calls; the service never runs. The snapshot is the world
+		// the chain built, which is what `doctest data` and the explorer show.
+		writeCaptureBlock(&buf, tc, "req")
+		buf.WriteString("\t_ = Run\n")
+		buf.WriteString("\t_ = d\n")
+		buf.WriteString("\t_ = req\n")
+		buf.WriteString("\t_ = assert\n")
+		buf.WriteString(fmt.Sprintf("\tvar resp *%s.Response\n", rootAlias))
+		buf.WriteString("\t_ = resp\n")
 		buf.WriteString("}\n")
 		return buf.String(), nil
 	}

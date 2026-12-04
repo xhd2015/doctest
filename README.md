@@ -39,6 +39,28 @@ doctest test --label-all ./...
 # label expr: doctest test --help
 ```
 
+# Level data
+
+A tree already says what each level declares, in its `SETUP.md` chain. `data`
+runs that chain per level and prints the result; `ui` serves the same thing
+with a diff editor.
+
+```sh
+doctest data ./test/doctests/GeneratePayments          # table: level, cost, +add ~chg -del
+doctest data ./test/doctests/GeneratePayments --json   # snapshots, each with its parent diff
+doctest ui   ./test/doctests/GeneratePayments --open    # tree + Testing Context diff
+```
+
+Capture runs **Setup only**: `Run` and `Assert` exist but are never called, so
+no service, DB or network is involved. Each level is executed through the
+ordinary runner, so the project's `test.config.json` (pre_test, mock_rules,
+xgo instrumentation) applies exactly as it does for `doctest test`.
+
+Data comes from `session.Doctest.Data` (`d.GetOrInitData(fn)` / `d.SetData`):
+the root SETUP creates the TestingContext, each deeper level extends it, and
+`Run` only reads it. A level that declares nothing still appears, with an empty
+snapshot.
+
 # Author notes
 
 - Suite leaves run in one process under **`t.Parallel()`** — no process
@@ -57,6 +79,7 @@ Tree layout, DSN (domain sketch), MECE, Setup/Assert:
 | Area | Commands |
 |------|----------|
 | Core | `vet`, `build`, `test`, `edit` |
+| Level data | `data <dir> --json`, `ui <dir>` |
 | Skills | `skill --list` / `--show` / `--install`, `skills update` |
 | Agents | `agent generate`, `fill-code`, `design`, `implement`, `with` |
 | Metrics | `metrics path\|last\|top\|phases\|summary\|…` |

@@ -107,6 +107,7 @@ func DiscoverTreeCasesLight(root string) ([]TreeCase, error) {
 			Path:        relLeaf,
 			Labels:      append([]string(nil), fm.Labels...),
 			Explanation: fm.Explanation,
+			Capture:     CaptureMode(),
 		})
 		return nil
 	})

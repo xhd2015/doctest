@@ -15,6 +15,16 @@ import (
 	"github.com/xhd2015/doctest/libdoc/rules"
 )
 
+// CaptureMode reports whether this process builds capture cases: the test runs
+// only the setup chain and dumps the session data, never Run or Assert.
+//
+// It is read from the environment because the assembler runs in the same
+// process as the runner, and `doctest data` is the only caller that sets it.
+func CaptureMode() bool { return os.Getenv(EnvCapture) != "" }
+
+// EnvCapture switches the generated tests into capture mode.
+const EnvCapture = "DOCTEST_CAPTURE"
+
 func DiscoverTreeCases(root string) ([]TreeCase, error) {
 	return discoverTreeCasesInternal(root, nil)
 }
@@ -167,6 +177,7 @@ func discoverTreeCasesInternal(root string, w io.Writer) ([]TreeCase, error) {
 			AssertFile:  assertDoc,
 			Labels:      append([]string(nil), assertDoc.Frontmatter.Labels...),
 			Explanation: assertDoc.Frontmatter.Explanation,
+			Capture:     CaptureMode(),
 		}
 		cases = append(cases, tc)
 

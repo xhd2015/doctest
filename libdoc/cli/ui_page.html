@@ -1,0 +1,386 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>doctest · level data</title>
+<style>
+  :root{--bg:#f7f8fa;--ink:#16181d;--muted:#6b7280;--line:#e6e8eb;--ok:#0f7a52;--bad:#c0211b;--acc:#531dab;
+    --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+  *{box-sizing:border-box}
+  html,body{height:100%}
+  body{margin:0;background:var(--bg);color:var(--ink);font:13px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif}
+  .app{height:100%;display:flex;flex-direction:column;background:#fff;container-type:inline-size}
+  .topbar{display:flex;align-items:center;gap:10px;padding:8px 12px;border-bottom:1px solid var(--line);background:#fbfbfc;flex:0 0 auto}
+  .brand{font-weight:600;font-size:12px}
+  .brand span{color:var(--muted);font-weight:400;margin:0 3px}
+  .topbar .right{margin-left:auto;display:flex;align-items:center;gap:10px;font-size:11.5px;color:var(--muted);max-width:60%;overflow:hidden}
+  .topbar .right{white-space:nowrap}
+  .topbar .right code{font-family:var(--mono);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;direction:rtl}
+  .cols{flex:1;min-height:0;display:flex;position:relative}
+  .tree{flex:1;min-width:0;display:flex;flex-direction:column;overflow:hidden}
+  .tree-h{display:flex;align-items:center;gap:8px;padding:9px 12px 7px;flex:0 0 auto;font-weight:600;font-size:12.5px}
+  .rows{list-style:none;margin:0;padding:0 0 8px;overflow:auto;flex:1;min-height:0}
+  .row{display:flex;align-items:center;gap:5px;padding:2px 10px;white-space:nowrap;cursor:pointer}
+  .row:hover{background:#f5f6f8}
+  .row .tw{flex:0 0 10px;font-size:9px;color:#9aa3af;text-align:center}
+  .row .nm{overflow:hidden;text-overflow:ellipsis}
+  .row.root .nm{font-weight:600;color:var(--acc)}
+  .row.sel{background:#eef0fb;box-shadow:inset 2px 0 0 #8b5cf6}
+  .row .meta{margin-left:auto;font-family:var(--mono);font-size:10.5px;color:#9aa3af;padding-left:8px}
+  .dot{width:7px;height:7px;border-radius:50%;background:#d8dde3;display:inline-block;flex:0 0 auto}
+  .dot.ok{background:var(--ok)} .dot.bad{background:var(--bad)}
+
+  .panel{position:absolute;left:0;right:0;bottom:0;height:82%;display:flex;flex-direction:column;background:#fff;
+    border-top:1px solid var(--line);border-radius:14px 14px 0 0;box-shadow:0 -10px 30px rgba(16,24,40,.14);overflow:hidden}
+  .grab{display:flex;justify-content:center;align-items:center;height:16px;flex:0 0 auto}
+  .grab::before{content:"";width:38px;height:4px;border-radius:99px;background:#d5d9df}
+  .p-head{padding:10px 12px 8px;border-bottom:1px solid #f0f2f5;flex:0 0 auto;overflow:hidden}
+  .p-path{font-family:var(--mono);font-size:10.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .p-title{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:3px}
+  .p-title .ti{font-weight:600;font-size:13px}
+  .chip{font-size:10.5px;border-radius:999px;padding:1px 7px;background:#f1f3f5;color:var(--muted)}
+  .chip.ok{background:#e7f5ee;color:var(--ok)} .chip.bad{background:#fdeceb;color:var(--bad)}
+  .tabs{display:flex;gap:2px;padding:0 8px;border-bottom:1px solid var(--line);flex:0 0 auto;overflow-x:auto}
+  .tab{font-size:12px;padding:6px 9px 7px;color:var(--muted);border-bottom:2px solid transparent;white-space:nowrap;cursor:pointer}
+  .tab.on{color:var(--ink);font-weight:600;border-bottom-color:#8b5cf6}
+  .p-body{flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden}
+  .rail{display:flex;flex-wrap:wrap;align-items:center;gap:4px 3px;padding:8px 10px 6px;border-bottom:1px dashed #eceef2;flex:0 0 auto}
+  .arrow{color:#c3c9d2;font-size:10px}
+  .lv{font:10.5px/1.5 var(--mono);border:1px solid var(--line);border-radius:6px;padding:2px 6px;background:#fff;color:var(--muted);
+    display:inline-flex;gap:5px;align-items:center;max-width:240px;white-space:nowrap;cursor:pointer}
+  .lv.on{border-color:#8b5cf6;color:var(--ink);background:#f5f2ff}
+  .lv .nm{overflow:hidden;text-overflow:ellipsis;max-width:170px}
+  .lv b{font-weight:600;color:var(--ink)}
+  .tools{display:flex;flex-wrap:wrap;align-items:center;gap:8px 10px;padding:7px 10px;flex:0 0 auto}
+  .sw{display:inline-flex;align-items:center;gap:6px;font-size:11.5px;cursor:pointer}
+  .sw i{width:26px;height:15px;border-radius:999px;background:#8b5cf6;position:relative;display:inline-block}
+  .sw i::after{content:"";position:absolute;top:2px;left:13px;width:11px;height:11px;border-radius:50%;background:#fff}
+  .sw.off i{background:#d5d9df}.sw.off i::after{left:2px}
+  .tools .run{margin-left:auto;font-size:10.5px;color:var(--muted);font-family:var(--mono)}
+  .seg{display:inline-flex;border:1px solid var(--line);border-radius:6px;overflow:hidden}
+  .seg button{all:unset;font:11px/1 -apple-system,sans-serif;padding:4px 8px;color:var(--muted);cursor:pointer;background:#fff}
+  .seg button.on{background:#eef0fb;color:var(--ink);font-weight:600}
+  .seg button+button{border-left:1px solid var(--line)}
+  .dh{display:grid;grid-template-columns:1fr 1fr;border-bottom:1px solid #f0f2f5;background:#fbfbfc;flex:0 0 auto}
+  .dh div{font-family:var(--mono);font-size:10px;color:var(--muted);padding:4px 10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .dh div:first-child{border-right:1px solid #f0f2f5}
+  .mnedit{flex:1;min-height:0;overflow:auto;font:11.5px/1.62 var(--mono);background:#fff}
+  .mline{display:flex;white-space:pre}
+  .mline .ln{flex:0 0 30px;text-align:right;padding-right:7px;color:#b6bcc6;background:#fbfbfc;user-select:none}
+  .mline .cd{padding:0 10px;min-width:0}
+  .mline.del .cd{background:#ffeef0}.mline.del .ln{background:#ffdce0}
+  .mline.add .cd{background:#e6ffec}.mline.add .ln{background:#ccffd8}
+  .mline.blank .cd{background:#f6f7f9}
+  .mline .k{color:#0b6bcb}.mline .s{color:#8a3d00}.mline .n{color:#1f7a4d}.mline .ann{color:#a3a9b3;font-style:italic}
+  .mndiff{flex:1;min-height:0;overflow:auto;background:#fff;font:11.5px/1.62 var(--mono)}
+  .mndiff.side{display:grid;grid-template-columns:1fr 1fr}
+  .mndiff .pane{min-width:0;border-right:1px solid #f0f2f5}
+  .mndiff .pane:last-child{border-right:0}
+  .mndiff.inline .mline{display:flex}
+  .mndiff.inline .mline .cd{flex:1 1 auto;min-width:0;white-space:pre-wrap;overflow-wrap:anywhere}
+  .mndiff.inline .mline .ln+.ln{border-left:1px solid #f0f2f5}
+  .dnote{margin:8px 12px 10px;color:#9aa3af;font-size:10.5px;line-height:1.6}
+  .empty{padding:16px 14px;color:var(--muted);font-size:12.5px}
+  .chain{flex:1;min-height:0;overflow:auto;padding:6px 12px 16px}
+  .chain h4{margin:8px 0 4px;font-size:11px;letter-spacing:.4px;text-transform:uppercase;color:var(--muted)}
+  .chain ul{margin:0;padding-left:16px;font-family:var(--mono);font-size:11.5px;line-height:1.8}
+  .chain .kv{font-family:var(--mono);font-size:11.5px;color:var(--muted)}
+  @container (min-width:660px){
+    .tree{flex:0 0 300px;width:300px;border-right:1px solid var(--line)}
+    .panel{position:relative;inset:auto;flex:1;height:auto;border-top:0;border-radius:0;box-shadow:none}
+    .grab{display:none}
+    .p-head{padding:12px 16px 9px}.tabs{padding:0 12px}.rail{padding:10px 14px 8px;flex-wrap:nowrap;overflow-x:auto}
+    .tools{padding:9px 14px}
+  }
+  @container (max-width:659px){ .arrow{display:none} .lv{max-width:100%} .topbar .right code{display:none} }
+</style>
+</head>
+<body>
+<div class="app">
+  <div class="topbar">
+    <div class="brand">doctest<span>·</span>level data</div>
+    <div class="right"><span id="meta"></span><code id="root"></code></div>
+  </div>
+  <div class="cols">
+    <aside class="tree">
+      <div class="tree-h">Levels <span id="levelcount" style="font-weight:400;color:#9aa3af"></span></div>
+      <ul class="rows" id="rows"></ul>
+    </aside>
+    <section class="panel">
+      <div class="grab"></div>
+      <header class="p-head">
+        <div class="p-path" id="p-path"></div>
+        <div class="p-title"><span class="ti" id="p-title"></span><span class="chip" id="p-chip"></span><span class="chip" id="p-err"></span></div>
+      </header>
+      <nav class="tabs" id="tabs"></nav>
+      <div class="p-body" id="p-body"></div>
+    </section>
+  </div>
+</div>
+<script>
+(function () {
+  "use strict";
+  var DATA = { root: "", nodes: [] };
+  var SEL = null, TAB = "ctx", DIFF = true, MODE = null; // MODE null = follow width
+
+  function el(t, c, h) { var e = document.createElement(t); if (c) e.className = c; if (h != null) e.innerHTML = h; return e; }
+  function esc(s) { return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
+  function baseOf(p) { return p === "" ? "." : p.split("/").pop(); }
+  // The level above: "" is the tree root, null means "there is nothing above".
+  function parentOf(p) {
+    if (p === "") return null;
+    var i = p.lastIndexOf("/");
+    return i < 0 ? "" : p.slice(0, i);
+  }
+  function counts(d) {
+    if (!d) return "";
+    return [d.added ? "+" + d.added : "", d.changed ? "~" + d.changed : "", d.removed ? "\u2212" + d.removed : ""]
+      .filter(Boolean).join(" ");
+  }
+  function nodeAt(p) { for (var i = 0; i < DATA.nodes.length; i++) if (DATA.nodes[i].snapshot.node === p) return DATA.nodes[i]; return null; }
+
+  function hl(s) {
+    var m = /^(\s*)"([^"]+)"(\s*:\s*)(.*?)(,?)$/.exec(s);
+    if (!m) return esc(s);
+    var key = m[2], rest = m[4], comma = m[5];
+    var out = esc(m[1]) + '<span class="k">"' + esc(key) + '"</span>' + esc(m[3]);
+    if (/^"/.test(rest)) out += '<span class="s">' + esc(rest) + "</span>";
+    else if (/^-?\d/.test(rest)) out += '<span class="n">' + esc(rest) + "</span>";
+    else out += esc(rest);
+    out += esc(comma);
+    return out;
+  }
+
+  function toLines(o) { return o == null ? [] : JSON.stringify(o, null, 2).split("\n"); }
+
+  function diffOps(A, B) {
+    var n = A.length, m = B.length, i, j, dp = [];
+    for (i = 0; i <= n; i++) dp.push(new Array(m + 1).fill(0));
+    for (i = n - 1; i >= 0; i--) for (j = m - 1; j >= 0; j--)
+      dp[i][j] = A[i] === B[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+    var ops = []; i = 0; j = 0;
+    while (i < n && j < m) {
+      if (A[i] === B[j]) { ops.push({t:"same",a:A[i],b:B[j],l:i+1,r:j+1}); i++; j++; }
+      else if (dp[i+1][j] >= dp[i][j+1]) { ops.push({t:"del",a:A[i],l:i+1}); i++; }
+      else { ops.push({t:"add",b:B[j],r:j+1}); j++; }
+    }
+    while (i < n) { ops.push({t:"del",a:A[i],l:i+1}); i++; }
+    while (j < m) { ops.push({t:"add",b:B[j],r:j+1}); j++; }
+    return ops;
+  }
+
+  function layout(ops) {
+    var rows = [], i = 0;
+    while (i < ops.length) {
+      if (ops[i].t === "same") { var o = ops[i++]; rows.push({kept:true,l:o.l,r:o.r,a:o.a,b:o.b}); continue; }
+      var dels = [], adds = [];
+      while (i < ops.length && ops[i].t === "del") dels.push(ops[i++]);
+      while (i < ops.length && ops[i].t === "add") adds.push(ops[i++]);
+      var n = Math.max(dels.length, adds.length);
+      for (var k = 0; k < n; k++) rows.push({
+        l: dels[k] ? dels[k].l : null, a: dels[k] ? dels[k].a : null, del: !!dels[k],
+        r: adds[k] ? adds[k].r : null, b: adds[k] ? adds[k].b : null, add: !!adds[k]
+      });
+    }
+    return rows;
+  }
+
+  function lineEl(num, text, kind, mark, num2) {
+    var row = el("div", "mline" + (kind ? " " + kind : ""));
+    row.appendChild(el("div", "ln", num ? String(num) : ""));
+    if (num2 !== undefined) row.appendChild(el("div", "ln", num2 ? String(num2) : ""));
+    var cd = el("div", "cd");
+    cd.innerHTML = (mark ? '<span class="mk">' + mark + "</span>" : "") + (text == null ? "" : hl(text));
+    row.appendChild(cd);
+    return row;
+  }
+
+  function pane(rows, side) {
+    var p = el("div", "pane");
+    rows.forEach(function (r) {
+      var live = r.kept ? true : (side === "left" ? r.del : r.add);
+      var num = side === "left" ? r.l : r.r;
+      var text = side === "left" ? r.a : r.b;
+      if (!live) { p.appendChild(lineEl(null, null, "blank", "")); return; }
+      p.appendChild(lineEl(num, text, r.kept ? "" : (side === "left" ? "del" : "add"), ""));
+    });
+    return p;
+  }
+
+  function mode() { return MODE || (document.querySelector('.panel').clientWidth >= 600 ? "side" : "inline"); }
+
+  // Same rule as the server: compare TestingContext when either side has one,
+  // otherwise compare the Request (a level may not declare a context yet).
+  function compareDocs(parent, node) {
+    var pd = parent ? parent.snapshot.data : null;
+    var cd = node.snapshot.data;
+    if (pd == null && cd == null) {
+      return { left: (parent && parent.snapshot.request) || {}, right: node.snapshot.request || {}, what: "request" };
+    }
+    return { left: pd || {}, right: cd || {}, what: "data" };
+  }
+
+  function renderCtx(body, node) {
+    var parent = nodeAt(parentOf(node.snapshot.node));
+    var docs = compareDocs(parent, node);
+    var rows = layout(diffOps(toLines(docs.left), toLines(docs.right)));
+    var m = mode();
+    if (DIFF) {
+      if (m === "side") {
+        var dh = el("div", "dh");
+        dh.appendChild(el("div", "", "Parent · " + esc(parent ? parent.snapshot.node || "." : "(no parent)")));
+        dh.appendChild(el("div", "", "This level · " + esc(node.snapshot.node || ".") + " · " + docs.what));
+        body.appendChild(dh);
+      }
+      var wrap = el("div", "mndiff " + m);
+      if (m === "side") { wrap.appendChild(pane(rows, "left")); wrap.appendChild(pane(rows, "right")); }
+      else {
+        rows.forEach(function (r) {
+          if (r.kept) { wrap.appendChild(lineEl(r.l, r.a, "", " ", r.r)); return; }
+          if (r.del) wrap.appendChild(lineEl(r.l, r.a, "del", "\u2212", null));
+          if (r.add) wrap.appendChild(lineEl(null, r.b, "add", "+", r.r));
+        });
+      }
+      body.appendChild(wrap);
+      var note = el("p", "dnote",
+        (docs.what === "request"
+          ? "This level declares no TestingContext yet, so the Request is what gets compared. "
+          : "") +
+        "Setup chain only: no Run, no Assert. " + (node.snapshot.duration_ms || 0) + "ms.");
+      body.appendChild(note);
+      var sc = wrap, t = wrap.querySelector(".mline.del, .mline.add");
+      if (t) requestAnimationFrame(function () {
+        var lh = t.offsetHeight || 19;
+        var off = t.getBoundingClientRect().top - sc.getBoundingClientRect().top + sc.scrollTop;
+        sc.scrollTop = Math.max(0, Math.round(off / lh) - 2) * lh;
+      });
+      return;
+    }
+    var ed = el("div", "mnedit");
+    toLines(compareDocs(nodeAt(parentOf(node.snapshot.node)), node).right)
+      .forEach(function (line, i) { ed.appendChild(lineEl(i + 1, line, "", "")); });
+    body.appendChild(ed);
+  }
+
+  function renderSetup(body, node) {
+    var c = el("div", "chain");
+    c.appendChild(el("h4", "", "Setup chain"));
+    var ul = el("ul");
+    (node.snapshot.setup || []).forEach(function (p) { ul.appendChild(el("li", "", esc(p))); });
+    if (!(node.snapshot.setup || []).length) ul.appendChild(el("li", "", "(none)"));
+    c.appendChild(ul);
+    if ((node.snapshot.patches || []).length) {
+      c.appendChild(el("h4", "", "Patches"));
+      var pu = el("ul");
+      node.snapshot.patches.forEach(function (p) { pu.appendChild(el("li", "", esc(p))); });
+      c.appendChild(pu);
+    }
+    c.appendChild(el("h4", "", "Cost"));
+    c.appendChild(el("div", "kv", (node.snapshot.duration_ms || 0) + "ms"));
+    if (node.snapshot.error) {
+      c.appendChild(el("h4", "", "Error"));
+      c.appendChild(el("div", "kv", esc(node.snapshot.error)));
+    }
+    body.appendChild(c);
+  }
+
+  function renderTabs() {
+    var n = document.getElementById("tabs");
+    n.innerHTML = "";
+    [["ctx", "Testing Context"], ["setup", "Setup"]].forEach(function (pair) {
+      var t = el("span", "tab" + (TAB === pair[0] ? " on" : ""), pair[1]);
+      t.onclick = function () { TAB = pair[0]; draw(); };
+      n.appendChild(t);
+    });
+  }
+
+  function renderBody(node) {
+    var body = document.getElementById("p-body");
+    body.innerHTML = "";
+    if (!node) { body.appendChild(el("div", "empty", "Select a level.")); return; }
+    if (TAB === "setup") { renderSetup(body, node); return; }
+
+    var rail = el("div", "rail");
+    var chain = [];
+    for (var p = node.snapshot.node; p !== null; p = parentOf(p)) chain.unshift(p);
+    chain.forEach(function (p, i) {
+      if (i) rail.appendChild(el("span", "arrow", "\u203a"));
+      var n2 = nodeAt(p);
+      var label = counts(n2 && n2.diff);
+      var b = el("button", "lv" + (i === chain.length - 1 ? " on" : ""));
+      b.appendChild(el("span", "nm", esc(p === "" ? "." : p)));
+      if (label) b.appendChild(el("b", "", label));
+      b.onclick = function () { SEL = p; draw(); };
+      rail.appendChild(b);
+    });
+    body.appendChild(rail);
+
+    var tools = el("div", "tools");
+    var sw = el("span", "sw" + (DIFF ? "" : " off"));
+    sw.appendChild(el("i"));
+    sw.appendChild(document.createTextNode("Diff with Parent"));
+    sw.onclick = function () { DIFF = !DIFF; draw(); };
+    tools.appendChild(sw);
+    if (DIFF) {
+      var seg = el("span", "seg");
+      [["side", "Side by side"], ["inline", "Inline"]].forEach(function (pair) {
+        var b = el("button", mode() === pair[0] ? "on" : "", pair[1]);
+        b.onclick = function () { MODE = pair[0]; draw(); };
+        seg.appendChild(b);
+      });
+      tools.appendChild(seg);
+    }
+    tools.appendChild(el("span", "run", "setup only \u00b7 " + (node.snapshot.duration_ms || 0) + "ms"));
+    body.appendChild(tools);
+    renderCtx(body, node);
+  }
+
+  function draw() {
+    var rows = document.getElementById("rows");
+    rows.innerHTML = "";
+    DATA.nodes.forEach(function (n) {
+      var p = n.snapshot.node;
+      var depth = p === "" ? 0 : p.split("/").length;
+      var li = el("li", "row" + (p === "" ? " root" : "") + (p === SEL ? " sel" : ""));
+      li.style.paddingLeft = (10 + depth * 13) + "px";
+      li.title = p === "" ? "." : p;
+      li.appendChild(el("span", "tw", n.snapshot.data ? "\u2022" : "\u25cb"));
+      li.appendChild(el("span", "nm", esc(p === "" ? "." : baseOf(p))));
+      var right = el("span", "meta");
+      right.textContent = counts(n.diff);
+      li.appendChild(right);
+      li.appendChild(el("span", "dot " + (n.snapshot.error ? "bad" : n.snapshot.data ? "ok" : "")));
+      li.onclick = function () { SEL = p; draw(); };
+      rows.appendChild(li);
+    });
+    document.getElementById("levelcount").textContent = "(" + DATA.nodes.length + ")";
+
+    var node = SEL === null ? null : nodeAt(SEL);
+    document.getElementById("p-path").textContent = node ? (node.snapshot.node === "" ? "." : node.snapshot.node) : "";
+    document.getElementById("p-title").textContent = node ? (node.snapshot.node === "" ? "tree root" : baseOf(node.snapshot.node)) : "";
+    var chip = document.getElementById("p-chip");
+    chip.textContent = node && node.snapshot.data ? "has data" : "no data";
+    chip.className = "chip " + (node && node.snapshot.data ? "ok" : "");
+    chip.style.display = node ? "" : "none";
+    var err = document.getElementById("p-err");
+    err.textContent = node && node.snapshot.error ? "error" : "";
+    err.className = "chip " + (node && node.snapshot.error ? "bad" : "");
+    err.style.display = node && node.snapshot.error ? "" : "none";
+    renderTabs();
+    renderBody(node);
+  }
+
+  fetch("/api/nodes").then(function (r) { return r.json(); }).then(function (d) {
+    DATA = d;
+    document.getElementById("root").textContent = d.root || "";
+    document.getElementById("meta").textContent = (d.nodes || []).length + " levels";
+    SEL = (d.nodes && d.nodes.length) ? d.nodes[d.nodes.length - 1].snapshot.node : null;
+    draw();
+  }).catch(function (e) {
+    document.getElementById("p-body").innerHTML = '<div class="empty">' + esc(String(e)) + "</div>";
+  });
+})();
+</script>
+</body>
+</html>
