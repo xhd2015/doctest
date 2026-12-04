@@ -132,7 +132,17 @@ func printCaptureTable(w interface{ Write([]byte) (int, error) }, root string, r
 		}
 		counts := ""
 		if r.Diff != nil && !r.Diff.Empty() {
-			counts = fmt.Sprintf("  +%d ~%d -%d", r.Diff.Added, r.Diff.Changed, r.Diff.Removed)
+			var parts []string
+			if r.Diff.Added > 0 {
+				parts = append(parts, fmt.Sprintf("+%d", r.Diff.Added))
+			}
+			if r.Diff.Changed > 0 {
+				parts = append(parts, fmt.Sprintf("~%d", r.Diff.Changed))
+			}
+			if r.Diff.Removed > 0 {
+				parts = append(parts, fmt.Sprintf("-%d", r.Diff.Removed))
+			}
+			counts = "  " + strings.Join(parts, " ")
 		}
 		status := ""
 		if s.Error != "" {
