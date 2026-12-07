@@ -109,6 +109,13 @@ func RunWorkspace(preps []TreePrep, opts core.Options) (stats TestRunStats, err 
 	if len(preps) == 0 {
 		return stats, fmt.Errorf("workspace: no trees to run")
 	}
+	// A workspace run interleaves several trees in one suite, and a case's test
+	// name carries only the leaf path — two trees can own the same leaf, so a
+	// progress line could not say which tree finished. Refuse rather than hand a
+	// reader a file it cannot place.
+	if opts.ProgressEvents != "" {
+		return stats, fmt.Errorf("--progress-events needs one tree at a time; a ./... workspace run mixes trees")
+	}
 	// Session-scoped: strip expose product files on every return, including
 	// tidy/plan/hub errors that never reach finishWorkspaceGoTest.
 	defer func() {
@@ -604,7 +611,7 @@ func finishWorkspaceGoTest(preps []TreePrep, runDir, genRootLabel string, packag
 	// Always use go test -json for Pass/Fail/Run suite accounting. Verbose is
 	// presentation only (stream more Output events); same counts as quiet.
 	tGo := time.Now()
-	result, runErr := runGoTestJSONOnce(goTestBin, runDir, flagArgs, packageArgs, sessionID, goCache, opts.MetricsNestSink, "", leafSkipEnv, xgoApply.Env, xgoApply.ProgArgs, leafKeys, stdout, style, opts.Verbose)
+	result, runErr := runGoTestJSONOnce(goTestBin, runDir, flagArgs, packageArgs, sessionID, goCache, opts.MetricsNestSink, "", leafSkipEnv, xgoApply.Env, xgoApply.ProgArgs, leafKeys, stdout, style, opts.Verbose, nil)
 	goTestElapsed := time.Since(tGo)
 	stats.Phases = append(stats.Phases, PhaseTiming{Name: "go_test", ElapsedNs: goTestElapsed.Nanoseconds()})
 	// Drop session-generated expose facades from -coverprofile before

@@ -16,6 +16,7 @@ import (
 
 	"github.com/xhd2015/doctest/libdoc/core"
 	"github.com/xhd2015/doctest/libdoc/leafcache"
+	"github.com/xhd2015/doctest/libdoc/progress"
 	"github.com/xhd2015/dot-pkgs/go-pkgs/pathfmt"
 )
 
@@ -52,6 +53,27 @@ func TestWithStats(dir string, opts core.Options) (stats TestRunStats, err error
 		phases = append(phases, PhaseTiming{Name: name, ElapsedNs: time.Since(since).Nanoseconds()})
 	}
 
+	// The live progress log opens here, as soon as the run set is known: a suite that
+	// fails to generate or build has still started, and a reader must be able to see
+	// that rather than an absent file.
+	var prog *progress.Writer
+	if opts.ProgressEvents != "" {
+		pw, err := progress.Open(opts.ProgressEvents)
+		if err != nil {
+			return TestRunStats{Phases: phases}, err
+		}
+		prog = pw
+		defer prog.Close()
+	}
+	logStarted := false
+	startLog := func(cases int) error {
+		if prog == nil || logStarted {
+			return nil
+		}
+		logStarted = true
+		return prog.RunStart(absRoot, cases)
+	}
+
 	// --- discover ---
 	// SelectThenDeep: light scan (labels only) → filter → deep-parse run set.
 	// Skipped labeled leaves are not fully parsed (default discovery speed).
@@ -79,6 +101,7 @@ func TestWithStats(dir string, opts core.Options) (stats TestRunStats, err error
 		}
 		if len(cases) == 0 {
 			track("discover", tDiscover)
+			_ = startLog(0)
 			return TestRunStats{NoTestsChanged: true, Phases: phases}, nil
 		}
 	}
@@ -96,6 +119,7 @@ func TestWithStats(dir string, opts core.Options) (stats TestRunStats, err error
 	}
 	track("discover", tDiscover)
 	if len(cases) == 0 {
+		_ = startLog(0)
 		if len(skipped) > 0 {
 			stats := TestRunStats{Skipped: skipped, Phases: phases, Cases: nil}
 			if !opts.SuppressResultSummary {
@@ -111,6 +135,10 @@ func TestWithStats(dir string, opts core.Options) (stats TestRunStats, err error
 	}
 
 	stats = TestRunStats{Total: len(cases), Skipped: skipped, Cases: cases}
+	if err := startLog(len(cases)); err != nil {
+		stats.Phases = phases
+		return stats, err
+	}
 
 	// --- materialize ---
 	tMat := time.Now()
@@ -303,12 +331,26 @@ func TestWithStats(dir string, opts core.Options) (stats TestRunStats, err error
 	// presentation only (stream more Output events); same counts as quiet.
 	tGo := time.Now()
 	style := newColorStyle(opts.Color, stdout)
+
+	// A leaf the warm cache skipped emits its leaf_end up front, so a reader never
+	// waits on a case that will not run in this invocation.
+	if prog != nil {
+		for _, token := range skipPaths {
+			rel := token
+			if i := strings.LastIndex(token, "\t"); i >= 0 {
+				rel = token[i+1:]
+			}
+			if rel != "" {
+				_ = prog.LeafEnd(rel, "skip", 0, true, "")
+			}
+		}
+	}
 	var result goTestJSONResult
 	var goTestErr error
 	if singlePkgInvocations {
-		result, goTestErr = runGoTestJSONPerPackage(goTestBin, runDir, flagArgs, packageArgs, sessionID, goCache, opts.MetricsNestSink, leafSkipEnv, xgoApply.Env, xgoApply.ProgArgs, leafKeys, stdout, style, opts.Verbose)
+		result, goTestErr = runGoTestJSONPerPackage(goTestBin, runDir, flagArgs, packageArgs, sessionID, goCache, opts.MetricsNestSink, leafSkipEnv, xgoApply.Env, xgoApply.ProgArgs, leafKeys, stdout, style, opts.Verbose, prog)
 	} else {
-		result, goTestErr = runGoTestJSONShards(goTestBin, runDir, flagArgs, packageArgs, sessionID, goCache, opts.MetricsNestSink, leafSkipEnv, xgoApply.Env, xgoApply.ProgArgs, leafKeys, stdout, style, opts.Verbose)
+		result, goTestErr = runGoTestJSONShards(goTestBin, runDir, flagArgs, packageArgs, sessionID, goCache, opts.MetricsNestSink, leafSkipEnv, xgoApply.Env, xgoApply.ProgArgs, leafKeys, stdout, style, opts.Verbose, prog)
 	}
 	goTestElapsed := time.Since(tGo)
 	track("go_test", tGo)
@@ -328,6 +370,14 @@ func TestWithStats(dir string, opts core.Options) (stats TestRunStats, err error
 	// On build failed with no leaf events: do not treat package fail as 1 Run
 	// or pre-planned leaf-cache skips as Cached.
 	applyGoTestLeafStats(&stats, &result, len(cases), skipPaths, opts)
+	if prog != nil {
+		total := len(cases)
+		if total == 0 {
+			total = result.passCount + result.failCount + result.skipCount
+		}
+		exitOK := goTestErr == nil && result.failCount == 0 && !result.buildFailed
+		_ = prog.RunEnd(absRoot, result.passCount, result.failCount, result.skipCount, total, exitOK, time.Since(tGo).Nanoseconds())
+	}
 	stats.LeafTimings = leafTimingsFromSubtests(cases, result, goTestElapsed)
 	recordLeafCachePasses(leafKeys, result.suiteLeafFailed, goTestErr == nil && result.failCount == 0 && !result.buildFailed)
 
@@ -728,11 +778,11 @@ func goTestEnvFromOpts(sessionID string, opts core.Options) []string {
 
 // runGoTestJSONPerPackage runs one go/xgo test process per package (serial) so
 // profile flags that go rejects with multi-package lists still work.
-func runGoTestJSONPerPackage(goTestBin, runDir string, flagArgs, packageArgs []string, sessionID, goCache, nestSink, leafSkipPaths string, extraEnv, progArgs []string, leafKeys map[string]string, stdout io.Writer, style colorStyle, verbose bool) (goTestJSONResult, error) {
+func runGoTestJSONPerPackage(goTestBin, runDir string, flagArgs, packageArgs []string, sessionID, goCache, nestSink, leafSkipPaths string, extraEnv, progArgs []string, leafKeys map[string]string, stdout io.Writer, style colorStyle, verbose bool, prog *progress.Writer) (goTestJSONResult, error) {
 	var merged goTestJSONResult
 	var firstErr error
 	for _, pkg := range packageArgs {
-		res, err := runGoTestJSONOnce(goTestBin, runDir, flagArgs, []string{pkg}, sessionID, goCache, nestSink, "", leafSkipPaths, extraEnv, progArgs, leafKeys, stdout, style, verbose)
+		res, err := runGoTestJSONOnce(goTestBin, runDir, flagArgs, []string{pkg}, sessionID, goCache, nestSink, "", leafSkipPaths, extraEnv, progArgs, leafKeys, stdout, style, verbose, prog)
 		mergeGoTestJSONResult(&merged, res)
 		if err != nil && firstErr == nil {
 			firstErr = err
@@ -772,14 +822,14 @@ func lockGoTestModule(runDir string) func() {
 	return mu.Unlock
 }
 
-func runGoTestJSONShards(goTestBin, runDir string, flagArgs, packageArgs []string, sessionID, goCache, nestSink, leafSkipPaths string, extraEnv, progArgs []string, leafKeys map[string]string, stdout io.Writer, style colorStyle, verbose bool) (goTestJSONResult, error) {
+func runGoTestJSONShards(goTestBin, runDir string, flagArgs, packageArgs []string, sessionID, goCache, nestSink, leafSkipPaths string, extraEnv, progArgs []string, leafKeys map[string]string, stdout io.Writer, style colorStyle, verbose bool, prog *progress.Writer) (goTestJSONResult, error) {
 	// Single go/xgo test process per tree. Package sharding multiplies nested
 	// self-test fan-out and has raced go.mod; wall cut is tree concurrency +
 	// suite-level t.Parallel.
 	workers := 1
 	shards := packageTestShards(packageArgs, workers)
 	if len(shards) <= 1 {
-		return runGoTestJSONOnce(goTestBin, runDir, flagArgs, packageArgs, sessionID, goCache, nestSink, "", leafSkipPaths, extraEnv, progArgs, leafKeys, stdout, style, verbose)
+		return runGoTestJSONOnce(goTestBin, runDir, flagArgs, packageArgs, sessionID, goCache, nestSink, "", leafSkipPaths, extraEnv, progArgs, leafKeys, stdout, style, verbose, prog)
 	}
 
 	// Multi-shard: readonly module mode so concurrent go tests share genDir safely.
@@ -804,7 +854,7 @@ func runGoTestJSONShards(goTestBin, runDir string, flagArgs, packageArgs []strin
 		go func() {
 			defer wg.Done()
 			// Locked stdout keeps progress dots incremental and non-interleaved by byte.
-			res, err := runGoTestJSONOnce(goTestBin, runDir, shardFlags, shard, sessionID, goCache, nestSink, "", leafSkipPaths, extraEnv, progArgs, leafKeys, &lockedWriter{w: stdout, mu: &mu}, style, verbose)
+			res, err := runGoTestJSONOnce(goTestBin, runDir, shardFlags, shard, sessionID, goCache, nestSink, "", leafSkipPaths, extraEnv, progArgs, leafKeys, &lockedWriter{w: stdout, mu: &mu}, style, verbose, prog)
 			mu.Lock()
 			defer mu.Unlock()
 			mergeGoTestJSONResult(&merged, res)
@@ -828,7 +878,7 @@ func (l *lockedWriter) Write(p []byte) (int, error) {
 	return l.w.Write(p)
 }
 
-func runGoTestJSONOnce(goTestBin, runDir string, flagArgs, packageArgs []string, sessionID, goCache, nestSink, goWork, leafSkipPaths string, extraEnv, progArgs []string, leafKeys map[string]string, stdout io.Writer, style colorStyle, verbose bool) (goTestJSONResult, error) {
+func runGoTestJSONOnce(goTestBin, runDir string, flagArgs, packageArgs []string, sessionID, goCache, nestSink, goWork, leafSkipPaths string, extraEnv, progArgs []string, leafKeys map[string]string, stdout io.Writer, style colorStyle, verbose bool, prog *progress.Writer) (goTestJSONResult, error) {
 	goTestSlots <- struct{}{}
 	defer func() { <-goTestSlots }()
 
@@ -995,6 +1045,41 @@ func runGoTestJSONOnce(goTestBin, runDir string, flagArgs, packageArgs []string,
 				_ = streamStore.PutPass(key)
 			}
 		}
+		// Live progress log: one leaf_start when the leaf begins, one leaf_end when it
+		// reports. A leaf_end without a seen start still writes the start first, so a
+		// reader never receives an end it cannot place.
+		progressStarted := make(map[string]bool)
+		// A failing leaf's "--- FAIL:" line empties testOutputs before the fail
+		// action arrives, so the tail a progress line carries is kept separately.
+		const progressOutputCap = 8192
+		progressOutput := make(map[string]string)
+		appendProgressOutput := func(key, chunk string) {
+			s := progressOutput[key] + chunk
+			if len(s) > progressOutputCap {
+				s = s[len(s)-progressOutputCap:]
+			}
+			progressOutput[key] = s
+		}
+		progressStart := func(pkg, test string) string {
+			rel := suiteLeafRelPath(test)
+			if rel == "" {
+				return ""
+			}
+			key := testKey(pkg, test)
+			if progressStarted[key] {
+				return rel
+			}
+			progressStarted[key] = true
+			_ = prog.LeafStart(rel)
+			return rel
+		}
+		progressEnd := func(pkg, test, result string, elapsed float64, cached bool, output string) {
+			rel := progressStart(pkg, test)
+			if rel == "" {
+				return
+			}
+			_ = prog.LeafEnd(rel, result, int64(elapsed*float64(time.Second)), cached, output)
+		}
 		// Quiet progress dots only; verbose streams Output events instead.
 		// Warm leaf-cache skips (identity in this-run skip set) print grey
 		// when color is on; executed passes stay plain "."; fails stay red.
@@ -1023,6 +1108,13 @@ func runGoTestJSONOnce(goTestBin, runDir string, flagArgs, packageArgs []string,
 				break
 			}
 			switch ev.Action {
+			case "run":
+				// One suite leaf began. This is the only moment a reader can learn a
+				// case is in flight; pass/fail/skip arrive minutes later on a slow leaf.
+				if ev.Test != "" && isCountableSuiteLeaf(ev.Package, ev.Test) {
+					progressStart(ev.Package, ev.Test)
+				}
+				continue
 			case "build-output":
 				// Compiler/linker diagnostics (Go 1.24+ go test -json). Not the same
 				// as Action "output"; must not be dropped or quiet UX is only
@@ -1059,6 +1151,9 @@ func runGoTestJSONOnce(goTestBin, runDir string, flagArgs, packageArgs []string,
 					if msg := buildVCSStatusHint(ev.Output); msg != "" {
 						res.vcsStatusError = msg
 					}
+				}
+				if ev.Output != "" && ev.Test != "" && isCountableSuiteLeaf(ev.Package, ev.Test) {
+					appendProgressOutput(testKey(ev.Package, ev.Test), ev.Output)
 				}
 				// Verbose: stream raw Output (presentation only; counts from pass/fail).
 				if verbose && ev.Output != "" {
@@ -1112,6 +1207,7 @@ func runGoTestJSONOnce(goTestBin, runDir string, flagArgs, packageArgs []string,
 							// harnesses (and Ctrl-C) observe a durable store entry
 							// once a pass dot is visible.
 							streamPutPassLeaf(leafRel)
+							progressEnd(ev.Package, ev.Test, "pass", ev.Elapsed, packageCached[ev.Package], "")
 							writePassDot(leafRel)
 						}
 					}
@@ -1129,11 +1225,15 @@ func runGoTestJSONOnce(goTestBin, runDir string, flagArgs, packageArgs []string,
 				if ev.Test != "" {
 					recordTest(ev.Test, ev.Elapsed)
 					key := testKey(ev.Package, ev.Test)
+					// The progress line carries the tail of what the leaf printed, so a
+					// reader can show why a case went red without the run log.
+					failOutput := progressOutput[key]
 					flushTestOutput(key)
 					if isCountableSuiteLeaf(ev.Package, ev.Test) {
 						before := suiteLeafPass + suiteLeafFail + suiteLeafSkip
 						countSuiteLeaf(ev.Package, ev.Test, "fail")
 						if suiteLeafPass+suiteLeafFail+suiteLeafSkip > before {
+							progressEnd(ev.Package, ev.Test, "fail", ev.Elapsed, false, failOutput)
 							writeFailDot()
 						}
 					}
@@ -1157,6 +1257,7 @@ func runGoTestJSONOnce(goTestBin, runDir string, flagArgs, packageArgs []string,
 					delete(testOutputs, testKey(ev.Package, ev.Test))
 					if isCountableSuiteLeaf(ev.Package, ev.Test) {
 						countSuiteLeaf(ev.Package, ev.Test, "skip")
+						progressEnd(ev.Package, ev.Test, "skip", ev.Elapsed, false, "")
 					}
 					continue
 				}

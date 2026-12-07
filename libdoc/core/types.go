@@ -126,6 +126,12 @@ type Options struct {
 	// MetricsParentLeaf attributes nested phases to this outer leaf path.
 	// Prefer explicit Options over process env (parallel-safe).
 	MetricsParentLeaf string
+	// ProgressEvents is a JSONL file the run appends one line per case to as the
+	// suite reports it (CLI: --progress-events FILE). Unlike metrics, which
+	// records whole suites for later analysis, these lines are written
+	// unbuffered so another process can tail the file and show the run in flight.
+	// Empty turns the log off.
+	ProgressEvents string
 
 	// GenerateOnly stops after writing generated packages (no go test).
 	// Used to prepare trees for a multi-root workspace suite run.

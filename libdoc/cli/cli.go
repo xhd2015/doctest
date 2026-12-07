@@ -193,7 +193,7 @@ Examples:
   doctest edit ./tests/feature/ui-leaf/ASSERT.md --add-label manual
 `
 
-const testUsage = `Usage: doctest test [-v|--verbose] [--rm] [--gen-dir DIR] [-count=N] [-a] [-timeout DURATION] [--color] [--no-color] [--changed] [--label EXPR]... [--label-all] [--metrics-on] [--cold-cache] [-cpuprofile FILE] [-memprofile FILE] [-memprofilerate N] [-blockprofile FILE] [-blockprofilerate N] [-mutexprofile FILE] [-mutexprofilefraction N] [-trace FILE] [-outputdir DIR] [-coverprofile FILE] [-cover] [-covermode MODE] [-coverpkg PKGS] [-race] [-short] [-failfast] [-parallel N] [-shuffle VAL] [-tags TAGS] [-gcflags FLAGS] [-ldflags FLAGS] [-overlay FILE] [--overlay FILE] <dir>
+const testUsage = `Usage: doctest test [-v|--verbose] [--rm] [--gen-dir DIR] [-count=N] [-a] [-timeout DURATION] [--color] [--no-color] [--changed] [--label EXPR]... [--label-all] [--metrics-on] [--progress-events FILE] [--cold-cache] [-cpuprofile FILE] [-memprofile FILE] [-memprofilerate N] [-blockprofile FILE] [-blockprofilerate N] [-mutexprofile FILE] [-mutexprofilefraction N] [-trace FILE] [-outputdir DIR] [-coverprofile FILE] [-cover] [-covermode MODE] [-coverpkg PKGS] [-race] [-short] [-failfast] [-parallel N] [-shuffle VAL] [-tags TAGS] [-gcflags FLAGS] [-ldflags FLAGS] [-overlay FILE] [--overlay FILE] <dir>
 
 Run executable Go snippets from a doc-style test directory, allow ./... patterns like go test.
 
@@ -224,6 +224,12 @@ Options:
   --label-all       Discovery mode: run all leaves including labeled ones (full
                     suite). Mutually exclusive with --label.
   --metrics-on      Opt in to suite metrics JSONL recording (off by default)
+  --progress-events FILE
+                    Append one JSONL line per case to FILE as the suite reports it
+                    (run_start/leaf_start/leaf_end/run_end, the same names and
+                    fields --metrics-on uses). Lines are written unbuffered, so a
+                    reader can tail FILE and show the run while it is in flight.
+                    Nothing is added to stdout by this flag.
   --cold-cache      Separate cold gen root (not warm mapping-gen), wipe it, force
                     -count=1 when unset, isolate empty GOCACHE. Additive to -a
                     (combine for cold gen + go package rebuild). Leftover gen

@@ -967,6 +967,7 @@ func parseTestOptions(args []string) (core.Options, []string, error) {
 		Bool("--changed", &opts.ChangedOnly).
 		Bool("--label-all", &opts.LabelAll).
 		Bool("--metrics-on", &opts.MetricsOn).
+		String("--progress-events", &opts.ProgressEvents).
 		Bool("--cold-cache", &opts.ColdCache).
 		String("-cpuprofile", &opts.CPUProfile).
 		String("-memprofile", &opts.MemProfile).
