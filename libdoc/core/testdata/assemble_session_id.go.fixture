@@ -34,5 +34,6 @@ func TestGeneratedCaseLeaf(t *testing.T) {
 	assert := func(t *testing.T, d *session.Doctest, req *Request, resp *Response, err error) {}
 	_ = Run
 	resp, runErr := run(t, d, req)
+	d.RecordResponse(resp, runErr)
 	assert(t, d, req, resp, runErr)
 }

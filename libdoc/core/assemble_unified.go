@@ -430,6 +430,7 @@ func AssembleUnifiedLeafSource(tc TreeCase, compileOnly bool, pkgName, docTestRo
 	}
 
 	buf.WriteString(fmt.Sprintf("\tresp, runErr := %s.Run(t, d, req)\n", rootAlias))
+	buf.WriteString("\td.RecordResponse(resp, runErr)\n")
 	buf.WriteString("\tassert(t, d, req, resp, runErr)\n")
 	buf.WriteString("}\n")
 	return buf.String(), nil

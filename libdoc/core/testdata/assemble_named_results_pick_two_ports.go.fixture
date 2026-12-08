@@ -37,5 +37,6 @@ func TestGeneratedCaseLeaf(t *testing.T) {
 	_ = Run
 	_ = pickTwoPorts
 	resp, runErr := run(t, d, req)
+	d.RecordResponse(resp, runErr)
 	assert(t, d, req, resp, runErr)
 }

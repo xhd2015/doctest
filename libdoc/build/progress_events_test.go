@@ -2,6 +2,8 @@ package build
 
 import (
 	"bufio"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -135,6 +137,33 @@ func TestProgressEventsOffWritesNothing(t *testing.T) {
 	for _, ent := range entries {
 		if filepath.Ext(ent.Name()) == ".jsonl" {
 			t.Fatalf("a progress file was written without the flag: %s", ent.Name())
+		}
+	}
+}
+
+func TestProgressResponseCaptureForPassAndFailure(t *testing.T) {
+	root := writeProgressTree(t)
+	dir := t.TempDir()
+	t.Setenv("DOCTEST_RESPONSE_DIR", dir)
+	if err := Test(root, core.Options{GenDir: filepath.Join(t.TempDir(), "gen"), ProgressEvents: filepath.Join(t.TempDir(), "progress.jsonl")}); err == nil {
+		t.Fatal("expected failing assertion")
+	}
+	for _, leaf := range []string{"ok", "bad"} {
+		resolved, err := filepath.EvalSymlinks(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		hash := sha256.Sum256([]byte(resolved + "\x00" + leaf))
+		path := filepath.Join(dir, hex.EncodeToString(hash[:])+".json")
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("%s response not recorded: %v", leaf, err)
+		}
+		var value struct {
+			Response map[string]any `json:"response"`
+		}
+		if err := json.Unmarshal(data, &value); err != nil || value.Response == nil {
+			t.Fatalf("%s response = %s, %v", leaf, data, err)
 		}
 	}
 }

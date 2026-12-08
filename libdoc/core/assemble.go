@@ -118,6 +118,7 @@ func AssembleTestSource(tc TreeCase, compileOnly bool, pkgName string, docTestRo
 	}
 
 	buf.WriteString("\tresp, runErr := run(t, d, req)\n")
+	buf.WriteString("\td.RecordResponse(resp, runErr)\n")
 	buf.WriteString("\tassert(t, d, req, resp, runErr)\n")
 	buf.WriteString("}\n")
 	return buf.String(), nil

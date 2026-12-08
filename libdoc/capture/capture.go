@@ -45,7 +45,7 @@ type Result struct {
 	Specs []SpecRef `json:"specs,omitempty"`
 }
 
-// DiscoverNodes lists the tree levels that carry a SETUP.md, root first.
+// DiscoverNodes lists levels carrying SETUP.md and all ASSERT.md leaves, root first.
 //
 // A directory may be both a leaf and the parent of deeper levels (doctest
 // allows a parent leaf), so the walk keeps descending. Fixture directories are
@@ -62,9 +62,19 @@ func DiscoverNodes(root string) ([]Node, error) {
 	var nodes []Node
 	var walk func(dir, rel string, chain []string) error
 	walk = func(dir, rel string, chain []string) error {
+		if rel != "" {
+			if _, err := os.Stat(filepath.Join(dir, "DOCTEST.md")); err == nil {
+				return nil // a nested root is an independent tree
+			}
+		}
 		next := chain
+		hasSetup := false
 		if _, err := os.Stat(filepath.Join(dir, "SETUP.md")); err == nil {
+			hasSetup = true
 			next = append(append([]string(nil), chain...), joinRel(rel, "SETUP.md"))
+		}
+		_, assertErr := os.Stat(filepath.Join(dir, "ASSERT.md"))
+		if hasSetup || assertErr == nil {
 			nodes = append(nodes, Node{Path: rel, Setup: next})
 		}
 		entries, err := os.ReadDir(dir)
@@ -179,8 +189,13 @@ func CaptureRoots(roots []string, opts Options) ([]RootResult, error) {
 			}
 			if !opts.Keep && !cleanups[modRoot] {
 				cleanups[modRoot] = true
-				mod := modRoot
-				defer os.RemoveAll(filepath.Join(mod, ".doctest-capture"))
+				// Another capture process may be using a different run directory
+				// under the same module. Remove only this process's own files.
+				ownWork := work
+				defer func() {
+					_ = os.RemoveAll(ownWork)
+					_ = os.Remove(filepath.Dir(ownWork)) // only succeeds when empty
+				}()
 			}
 		}
 		nodes, err := captureOne(absRoot, filepath.Join(work, fmt.Sprintf("%02d-%s", i, slug(baseName(absRoot)))), opts)
@@ -241,6 +256,9 @@ func captureOne(root, work string, opts Options) ([]Result, error) {
 				snap.Error = runErr.Error()
 			}
 		}
+		// Synthetic capture paths may include directories without SETUP.md;
+		// publish the actual discovered chain, not guessed filenames.
+		snap.Setup = append([]string(nil), n.Setup...)
 		if opts.W != nil {
 			fmt.Fprintf(opts.W, "  %s\n", displayPath(n.Path))
 		}
@@ -264,9 +282,17 @@ func linkParents(results []Result) {
 	}
 	for i := range results {
 		r := &results[i]
-		parent, ok := byPath[parentOf(r.Snapshot.Node)]
+		if r.Snapshot.Node == "" {
+			continue
+		}
+		path := parentOf(r.Snapshot.Node)
+		parent, ok := byPath[path]
+		for !ok && path != "" {
+			path = parentOf(path)
+			parent, ok = byPath[path]
+		}
 		if !ok {
-			continue // root: there is no level above
+			continue
 		}
 		d, err := nodedata.CompareSnapshots(parent.Snapshot, r.Snapshot)
 		if err != nil {

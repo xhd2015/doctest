@@ -45,5 +45,6 @@ func TestGeneratedCaseLeaf(t *testing.T) {
 	_ = caller
 	_ = callee
 	resp, runErr := run(t, d, req)
+	d.RecordResponse(resp, runErr)
 	assert(t, d, req, resp, runErr)
 }
