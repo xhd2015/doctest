@@ -240,21 +240,19 @@ func captureOne(root, work string, opts Options) ([]Result, error) {
 			return nil, err
 		}
 		os.Setenv(nodedata.EnvCaptureOut, outDir)
-		var out bytes.Buffer
-		runErr := runner.TestWithWriters([]string{dir, "-count=1"}, io.Discard, &out)
+		var stdout, stderr bytes.Buffer
+		runErr := runner.TestWithWriters([]string{dir, "-count=1"}, &stdout, &stderr)
+		output := stderr.String() + "\n" + stdout.String()
 		if opts.Verbose {
-			fmt.Fprintf(opts.W, "capture %s\n%s\n", displayPath(n.Path), out.String())
+			fmt.Fprintf(opts.W, "capture %s\n%s\n", displayPath(n.Path), output)
 		}
 		snap, readErr := nodedata.ReadFile(filepath.Join(outDir, "snapshot.json"))
 		if readErr == nil && runErr != nil {
-			snap.Error = firstLine(out.String())
+			snap.Error = captureFailure(output, runErr)
 		}
 		if readErr != nil {
 			snap = &nodedata.Snapshot{Node: n.Path, Setup: n.Setup}
-			snap.Error = firstLine(out.String())
-			if snap.Error == "" && runErr != nil {
-				snap.Error = runErr.Error()
-			}
+			snap.Error = captureFailure(output, runErr)
 		}
 		// Synthetic capture paths may include directories without SETUP.md;
 		// publish the actual discovered chain, not guessed filenames.
@@ -271,6 +269,23 @@ func captureOne(root, work string, opts Options) ([]Result, error) {
 
 	linkParents(results)
 	return results, nil
+}
+
+// The runner's first line is only its doctest banner, not the failure. Preserve
+// the tail where compiler diagnostics and test failures appear, with a bound.
+func captureFailure(output string, runErr error) string {
+	const limit = 64 << 10
+	output = strings.TrimSpace(output)
+	if len(output) > limit {
+		output = "[earlier output truncated]\n" + output[len(output)-limit:]
+	}
+	if output == "" && runErr != nil {
+		return runErr.Error()
+	}
+	if output == "" {
+		return "capture did not produce a snapshot"
+	}
+	return output
 }
 
 // linkParents fills Diff on every result by comparing it with the nearest

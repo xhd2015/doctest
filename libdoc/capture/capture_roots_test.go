@@ -1,10 +1,23 @@
 package capture
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
+
+func TestCaptureFailurePreservesDiagnostic(t *testing.T) {
+	got := captureFailure("doctest: tree (1 tests)\ncompile error: unknown symbol\n", errors.New("exit 1"))
+	if !strings.Contains(got, "compile error: unknown symbol") {
+		t.Fatalf("lost diagnostic: %q", got)
+	}
+	got = captureFailure(strings.Repeat("x", 100000)+"\nactual failure", errors.New("exit 1"))
+	if len(got) > 66000 || !strings.Contains(got, "actual failure") {
+		t.Fatalf("unbounded or missing tail: length=%d", len(got))
+	}
+}
 
 // TestCaptureRootsBatches proves several trees share one capture work area and
 // all of them come back: before batching, each Capture call removed the whole

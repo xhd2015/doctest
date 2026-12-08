@@ -2,10 +2,39 @@ package capture
 
 import (
 	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 )
 
 func jsonUnmarshal(b []byte, v any) error { return json.Unmarshal(b, v) }
+
+func TestCaptureShowsRealCompileDiagnostic(t *testing.T) {
+	root := t.TempDir()
+	dep, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]string{
+		"go.mod":     fmt.Sprintf("module example.com/capturefail\n\ngo 1.25.0\n\nrequire github.com/xhd2015/doctest v0.0.0\nreplace github.com/xhd2015/doctest => %s\n", dep),
+		"DOCTEST.md": "# Doctest\n\n```go\ntype Request struct{}\ntype Response struct{}\nfunc Run(t *testing.T, d *session.Doctest, req *Request) (*Response, error) { return nil, nil }\n```\n",
+		"SETUP.md":   "# Setup\n\n```go\nfunc Setup(t *testing.T, d *session.Doctest, req *Request) error { nonexistentCaptureSymbol(); return nil }\n```\n",
+	}
+	for name, content := range files {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	results, err := Capture(root, Options{})
+	if err != nil || len(results) == 0 {
+		t.Fatalf("capture = %+v, %v", results, err)
+	}
+	if !strings.Contains(results[0].Snapshot.Error, "nonexistentCaptureSymbol") {
+		t.Fatalf("diagnostic missing: %s", results[0].Snapshot.Error)
+	}
+}
 
 // TestCaptureLevels runs the real pipeline: it builds a throwaway tree per
 // level, runs the setup chain through the ordinary runner, and reads the
