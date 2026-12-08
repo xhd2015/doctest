@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/xhd2015/doctest/libdoc/core"
 	"github.com/xhd2015/doctest/libdoc/nodedata"
@@ -124,7 +125,7 @@ type Options struct {
 	// Keep leaves the temporary tree on disk for debugging.
 	Keep bool
 
-	// Verbose echoes the runner output of every node.
+	// Verbose streams the runner output of every node to W as it is produced.
 	Verbose bool
 
 	// W is the progress writer; nil discards progress.
@@ -241,11 +242,18 @@ func captureOne(root, work string, opts Options) ([]Result, error) {
 		}
 		os.Setenv(nodedata.EnvCaptureOut, outDir)
 		var stdout, stderr bytes.Buffer
-		runErr := runner.TestWithWriters([]string{dir, "-count=1"}, &stdout, &stderr)
-		output := stderr.String() + "\n" + stdout.String()
+		args := []string{dir, "-count=1"}
+		var out, errOut io.Writer = &stdout, &stderr
 		if opts.Verbose {
-			fmt.Fprintf(opts.W, "capture %s\n%s\n", displayPath(n.Path), output)
+			args = append(args, "-v")
+			if opts.W != nil {
+				fmt.Fprintf(opts.W, "capture %s\n", displayPath(n.Path))
+				stream := &synchronizedWriter{writer: opts.W}
+				out, errOut = io.MultiWriter(&stdout, stream), io.MultiWriter(&stderr, stream)
+			}
 		}
+		runErr := runner.TestWithWriters(args, out, errOut)
+		output := stderr.String() + "\n" + stdout.String()
 		snap, readErr := nodedata.ReadFile(filepath.Join(outDir, "snapshot.json"))
 		if readErr == nil && runErr != nil {
 			snap.Error = captureFailure(output, runErr)
@@ -269,6 +277,18 @@ func captureOne(root, work string, opts Options) ([]Result, error) {
 
 	linkParents(results)
 	return results, nil
+}
+
+// The runner may write stdout and stderr from different goroutines.
+type synchronizedWriter struct {
+	mu     sync.Mutex
+	writer io.Writer
+}
+
+func (w *synchronizedWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.writer.Write(p)
 }
 
 // The runner's first line is only its doctest banner, not the failure. Preserve
