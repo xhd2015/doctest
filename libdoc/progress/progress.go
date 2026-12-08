@@ -26,11 +26,25 @@ const (
 	TypeLeafStart = "leaf_start"
 	TypeLeafEnd   = "leaf_end"
 	TypeRunEnd    = "run_end"
+	// TypeLeafOutput carries a chunk of one leaf's own stdout. It exists because
+	// the run log alone cannot say which case printed a line: a suite reports
+	// output on one stream in the order the cases happen to write. A reader that
+	// needs per-case logs (a web UI showing one case at a time) subscribes to
+	// these instead of guessing from the transcript.
+	//
+	// Added without bumping SchemaVersion: it is a new event type, and a reader
+	// that does not know it skips it, which is the compatible direction.
+	TypeLeafOutput = "leaf_output"
 )
 
 // MaxOutputBytes caps the failure output carried by one leaf_end, so a panicking
 // leaf cannot turn the tail into a multi-megabyte file.
 const MaxOutputBytes = 4 * 1024
+
+// MaxLeafOutputChunk caps one leaf_output chunk. A leaf that prints a megabyte in
+// a single Write is split into several lines rather than turning one JSONL line
+// into the whole run's memory; reassembled in order the chunks equal the input.
+const MaxLeafOutputChunk = MaxOutputBytes
 
 // Writer appends one JSON object per line to a file, unbuffered: a reader tailing
 // the file sees a line as soon as the case it describes finishes.
@@ -137,6 +151,54 @@ func (w *Writer) RunEnd(tree string, passed, failed, skipped, total int, exitOK 
 		"elapsed_ns":     elapsedNS,
 		"ts_end":         nowStamp(),
 	})
+}
+
+// LeafOutput reports one chunk of a leaf's stdout, attributed to that leaf.
+//
+// path is the registered leaf the line belongs to, not the deepest running
+// subtest: a leaf that calls t.Run("sub") internally still prints as the leaf,
+// because that is the case a reader shows it under.
+//
+// An empty chunk writes nothing. A chunk longer than MaxLeafOutputChunk is split
+// into whole lines where possible, so a reader that concatenates the chunks in
+// arrival order recovers exactly what the leaf printed.
+func (w *Writer) LeafOutput(path, chunk string) error {
+	if w == nil || path == "" || chunk == "" {
+		return nil
+	}
+	for _, part := range splitLeafOutput(chunk, MaxLeafOutputChunk) {
+		if err := w.write(map[string]any{
+			"type":           TypeLeafOutput,
+			"schema_version": SchemaVersion,
+			"path":           path,
+			"chunk":          part,
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// splitLeafOutput cuts chunk into pieces of at most limit bytes, preferring a line
+// boundary so a piece ends where a reader's own line handling expects it. The
+// concatenation of the pieces is always chunk itself (no byte is added or lost).
+func splitLeafOutput(chunk string, limit int) []string {
+	if limit <= 0 || len(chunk) <= limit {
+		return []string{chunk}
+	}
+	var out []string
+	for len(chunk) > limit {
+		cut := limit
+		if i := strings.LastIndexByte(chunk[:limit], '\n'); i >= 0 {
+			cut = i + 1
+		}
+		out = append(out, chunk[:cut])
+		chunk = chunk[cut:]
+	}
+	if chunk != "" {
+		out = append(out, chunk)
+	}
+	return out
 }
 
 // tail keeps the last n bytes of s, cut at a line boundary when one is available,

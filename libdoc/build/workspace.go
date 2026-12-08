@@ -611,7 +611,9 @@ func finishWorkspaceGoTest(preps []TreePrep, runDir, genRootLabel string, packag
 	// Always use go test -json for Pass/Fail/Run suite accounting. Verbose is
 	// presentation only (stream more Output events); same counts as quiet.
 	tGo := time.Now()
-	result, runErr := runGoTestJSONOnce(goTestBin, runDir, flagArgs, packageArgs, sessionID, goCache, opts.MetricsNestSink, "", leafSkipEnv, xgoApply.Env, xgoApply.ProgArgs, leafKeys, stdout, style, opts.Verbose, nil)
+	// A workspace run rejects --progress-events (it mixes trees), so there is no
+	// progress writer here and no per-case log channel to emit on.
+	result, runErr := runGoTestJSONOnce(goTestBin, runDir, flagArgs, packageArgs, sessionID, goCache, opts.MetricsNestSink, "", leafSkipEnv, xgoApply.Env, xgoApply.ProgArgs, leafKeys, stdout, style, opts.Verbose, false, nil)
 	goTestElapsed := time.Since(tGo)
 	stats.Phases = append(stats.Phases, PhaseTiming{Name: "go_test", ElapsedNs: goTestElapsed.Nanoseconds()})
 	// Drop session-generated expose facades from -coverprofile before

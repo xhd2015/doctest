@@ -234,6 +234,18 @@ func TestWithStats(dir string, opts core.Options) (stats TestRunStats, err error
 	}
 
 	// Flags only — packages are appended per go-test invocation (and per shard).
+	// Per-case logs need one leaf running at a time: go test -json attributes an
+	// output line to the test that was writing when the line arrived, so concurrent
+	// leaves land in each other's case. Ask for -parallel=1 only when the caller did
+	// not choose a value — an explicit N > 1 is left exactly as given, and
+	// emitLeafOutput stays off so no misattributed line is ever published. The flag
+	// is set on the copy here rather than appended later, so a caller's own
+	// -parallel can never end up as a second, shadowing flag.
+	emitLeafOutput := prog != nil && (opts.Parallel == nil || *opts.Parallel == 1)
+	if prog != nil && opts.Parallel == nil {
+		one := 1
+		opts.Parallel = &one
+	}
 	flagArgs := []string{"test", "-mod=mod"}
 	flagArgs = appendOptsGoTestFlags(flagArgs, opts)
 
@@ -348,9 +360,9 @@ func TestWithStats(dir string, opts core.Options) (stats TestRunStats, err error
 	var result goTestJSONResult
 	var goTestErr error
 	if singlePkgInvocations {
-		result, goTestErr = runGoTestJSONPerPackage(goTestBin, runDir, flagArgs, packageArgs, sessionID, goCache, opts.MetricsNestSink, leafSkipEnv, xgoApply.Env, xgoApply.ProgArgs, leafKeys, stdout, style, opts.Verbose, prog)
+		result, goTestErr = runGoTestJSONPerPackage(goTestBin, runDir, flagArgs, packageArgs, sessionID, goCache, opts.MetricsNestSink, leafSkipEnv, xgoApply.Env, xgoApply.ProgArgs, leafKeys, stdout, style, opts.Verbose, emitLeafOutput, prog)
 	} else {
-		result, goTestErr = runGoTestJSONShards(goTestBin, runDir, flagArgs, packageArgs, sessionID, goCache, opts.MetricsNestSink, leafSkipEnv, xgoApply.Env, xgoApply.ProgArgs, leafKeys, stdout, style, opts.Verbose, prog)
+		result, goTestErr = runGoTestJSONShards(goTestBin, runDir, flagArgs, packageArgs, sessionID, goCache, opts.MetricsNestSink, leafSkipEnv, xgoApply.Env, xgoApply.ProgArgs, leafKeys, stdout, style, opts.Verbose, emitLeafOutput, prog)
 	}
 	goTestElapsed := time.Since(tGo)
 	track("go_test", tGo)
@@ -778,11 +790,11 @@ func goTestEnvFromOpts(sessionID string, opts core.Options) []string {
 
 // runGoTestJSONPerPackage runs one go/xgo test process per package (serial) so
 // profile flags that go rejects with multi-package lists still work.
-func runGoTestJSONPerPackage(goTestBin, runDir string, flagArgs, packageArgs []string, sessionID, goCache, nestSink, leafSkipPaths string, extraEnv, progArgs []string, leafKeys map[string]string, stdout io.Writer, style colorStyle, verbose bool, prog *progress.Writer) (goTestJSONResult, error) {
+func runGoTestJSONPerPackage(goTestBin, runDir string, flagArgs, packageArgs []string, sessionID, goCache, nestSink, leafSkipPaths string, extraEnv, progArgs []string, leafKeys map[string]string, stdout io.Writer, style colorStyle, verbose, emitLeafOutput bool, prog *progress.Writer) (goTestJSONResult, error) {
 	var merged goTestJSONResult
 	var firstErr error
 	for _, pkg := range packageArgs {
-		res, err := runGoTestJSONOnce(goTestBin, runDir, flagArgs, []string{pkg}, sessionID, goCache, nestSink, "", leafSkipPaths, extraEnv, progArgs, leafKeys, stdout, style, verbose, prog)
+		res, err := runGoTestJSONOnce(goTestBin, runDir, flagArgs, []string{pkg}, sessionID, goCache, nestSink, "", leafSkipPaths, extraEnv, progArgs, leafKeys, stdout, style, verbose, emitLeafOutput, prog)
 		mergeGoTestJSONResult(&merged, res)
 		if err != nil && firstErr == nil {
 			firstErr = err
@@ -822,14 +834,14 @@ func lockGoTestModule(runDir string) func() {
 	return mu.Unlock
 }
 
-func runGoTestJSONShards(goTestBin, runDir string, flagArgs, packageArgs []string, sessionID, goCache, nestSink, leafSkipPaths string, extraEnv, progArgs []string, leafKeys map[string]string, stdout io.Writer, style colorStyle, verbose bool, prog *progress.Writer) (goTestJSONResult, error) {
+func runGoTestJSONShards(goTestBin, runDir string, flagArgs, packageArgs []string, sessionID, goCache, nestSink, leafSkipPaths string, extraEnv, progArgs []string, leafKeys map[string]string, stdout io.Writer, style colorStyle, verbose, emitLeafOutput bool, prog *progress.Writer) (goTestJSONResult, error) {
 	// Single go/xgo test process per tree. Package sharding multiplies nested
 	// self-test fan-out and has raced go.mod; wall cut is tree concurrency +
 	// suite-level t.Parallel.
 	workers := 1
 	shards := packageTestShards(packageArgs, workers)
 	if len(shards) <= 1 {
-		return runGoTestJSONOnce(goTestBin, runDir, flagArgs, packageArgs, sessionID, goCache, nestSink, "", leafSkipPaths, extraEnv, progArgs, leafKeys, stdout, style, verbose, prog)
+		return runGoTestJSONOnce(goTestBin, runDir, flagArgs, packageArgs, sessionID, goCache, nestSink, "", leafSkipPaths, extraEnv, progArgs, leafKeys, stdout, style, verbose, emitLeafOutput, prog)
 	}
 
 	// Multi-shard: readonly module mode so concurrent go tests share genDir safely.
@@ -854,7 +866,7 @@ func runGoTestJSONShards(goTestBin, runDir string, flagArgs, packageArgs []strin
 		go func() {
 			defer wg.Done()
 			// Locked stdout keeps progress dots incremental and non-interleaved by byte.
-			res, err := runGoTestJSONOnce(goTestBin, runDir, shardFlags, shard, sessionID, goCache, nestSink, "", leafSkipPaths, extraEnv, progArgs, leafKeys, &lockedWriter{w: stdout, mu: &mu}, style, verbose, prog)
+			res, err := runGoTestJSONOnce(goTestBin, runDir, shardFlags, shard, sessionID, goCache, nestSink, "", leafSkipPaths, extraEnv, progArgs, leafKeys, &lockedWriter{w: stdout, mu: &mu}, style, verbose, emitLeafOutput, prog)
 			mu.Lock()
 			defer mu.Unlock()
 			mergeGoTestJSONResult(&merged, res)
@@ -878,7 +890,7 @@ func (l *lockedWriter) Write(p []byte) (int, error) {
 	return l.w.Write(p)
 }
 
-func runGoTestJSONOnce(goTestBin, runDir string, flagArgs, packageArgs []string, sessionID, goCache, nestSink, goWork, leafSkipPaths string, extraEnv, progArgs []string, leafKeys map[string]string, stdout io.Writer, style colorStyle, verbose bool, prog *progress.Writer) (goTestJSONResult, error) {
+func runGoTestJSONOnce(goTestBin, runDir string, flagArgs, packageArgs []string, sessionID, goCache, nestSink, goWork, leafSkipPaths string, extraEnv, progArgs []string, leafKeys map[string]string, stdout io.Writer, style colorStyle, verbose, emitLeafOutput bool, prog *progress.Writer) (goTestJSONResult, error) {
 	goTestSlots <- struct{}{}
 	defer func() { <-goTestSlots }()
 
@@ -958,34 +970,19 @@ func runGoTestJSONOnce(goTestBin, runDir string, flagArgs, packageArgs []string,
 		// Keying only on test name collapsed those to one count.
 		suiteLeafSeen := make(map[string]bool)
 		testKey := func(pkg, test string) string { return pkg + "\x00" + test }
-		// Suite leaf progress: per-tree suite uses flat TestDoctestSuite/<leaf>.
-		// Workspace suite nests TestDoctestSuite/<tree>/<leaf> — count only leaves
-		// (two+ segments), not the tree parallel parent.
+		// Suite leaf progress: per-tree suite uses flat TestDoctestSuite/<leaf>;
+		// a workspace suite nests TestDoctestSuite/<tree>/<leaf>. Only the leaf
+		// node itself counts — neither the tree parent nor a t.Run the leaf made.
 		isCountableSuiteLeaf := func(pkg, test string) bool {
-			prefix := UnifiedSuiteTestName + "/"
-			if !strings.HasPrefix(test, prefix) {
-				return false
-			}
-			rest := test[len(prefix):]
-			if rest == "" {
-				return false
-			}
-			// Nested suites (workspace multi-tree or multi-mod hub): only count
-			// leaves (TestDoctestSuite/<tree>/<leaf>), not the tree parent node.
-			if strings.Contains(pkg, "/"+core.WorkspaceDirName+"/") ||
-				strings.HasSuffix(pkg, "/"+core.WorkspaceDirName+"/"+core.WorkspaceSuiteDirName) ||
-				strings.Contains(pkg, core.WorkspaceDirName+"/"+core.WorkspaceSuitePkgName) ||
-				strings.Contains(pkg, "__workspace") ||
-				strings.Contains(pkg, "/"+HubDirName+"/") ||
-				strings.HasPrefix(pkg, hubModulePath+"/") ||
-				pkg == hubModulePath+"/suite" {
-				return strings.Contains(rest, "/")
-			}
-			return true
+			return isSuiteLeafTest(pkg, test)
 		}
 		// outcome: "pass", "fail", or "skip"
+		// Keyed by leaf identity, not by the raw go test name: a nested t.Run can
+		// never key its own slot next to the leaf it belongs to. The identity keeps
+		// the workspace tree segment, so same-named leaves in different trees stay
+		// separate cases.
 		countSuiteLeaf := func(pkg, test string, outcome string) {
-			key := testKey(pkg, test)
+			key := testKey(pkg, suiteLeafIdentity(pkg, test))
 			if suiteLeafSeen[key] {
 				return
 			}
@@ -993,7 +990,7 @@ func runGoTestJSONOnce(goTestBin, runDir string, flagArgs, packageArgs []string,
 			switch outcome {
 			case "fail":
 				suiteLeafFail++
-				if rel := suiteLeafRelPath(test); rel != "" {
+				if rel := suiteLeafPath(pkg, test); rel != "" {
 					res.suiteLeafFailed[rel] = true
 				}
 			case "skip":
@@ -1045,10 +1042,6 @@ func runGoTestJSONOnce(goTestBin, runDir string, flagArgs, packageArgs []string,
 				_ = streamStore.PutPass(key)
 			}
 		}
-		// Live progress log: one leaf_start when the leaf begins, one leaf_end when it
-		// reports. A leaf_end without a seen start still writes the start first, so a
-		// reader never receives an end it cannot place.
-		progressStarted := make(map[string]bool)
 		// A failing leaf's "--- FAIL:" line empties testOutputs before the fail
 		// action arrives, so the tail a progress line carries is kept separately.
 		const progressOutputCap = 8192
@@ -1060,12 +1053,22 @@ func runGoTestJSONOnce(goTestBin, runDir string, flagArgs, packageArgs []string,
 			}
 			progressOutput[key] = s
 		}
+		// Live progress log: one leaf_start when the leaf begins, one leaf_end when it
+		// reports (an end without a seen start still writes the start first, so a
+		// reader never receives an end it cannot place). Started leaves are keyed by
+		// leaf identity, which keeps the workspace tree segment. A nested t.Run never
+		// gets a slot: its own Action=run would otherwise open a second leaf_start for
+		// the leaf, and its pass/fail would then be read as the leaf's verdict.
+		progressStarted := make(map[string]bool)
 		progressStart := func(pkg, test string) string {
-			rel := suiteLeafRelPath(test)
+			if !isSuiteLeafTest(pkg, test) {
+				return ""
+			}
+			rel := suiteLeafPath(pkg, test)
 			if rel == "" {
 				return ""
 			}
-			key := testKey(pkg, test)
+			key := suiteLeafIdentity(pkg, test)
 			if progressStarted[key] {
 				return rel
 			}
@@ -1073,12 +1076,30 @@ func runGoTestJSONOnce(goTestBin, runDir string, flagArgs, packageArgs []string,
 			_ = prog.LeafStart(rel)
 			return rel
 		}
+		// progressEnd deliberately does not go through progressStart: borrowing its
+		// side effect is exactly how a nested subtest used to fabricate an end for
+		// the leaf it lives in.
 		progressEnd := func(pkg, test, result string, elapsed float64, cached bool, output string) {
-			rel := progressStart(pkg, test)
+			if !isSuiteLeafTest(pkg, test) {
+				return
+			}
+			rel := suiteLeafPath(pkg, test)
 			if rel == "" {
 				return
 			}
+			progressStart(pkg, test)
 			_ = prog.LeafEnd(rel, result, int64(elapsed*float64(time.Second)), cached, output)
+		}
+		// leafOutput is the per-case log channel. Unlike the verdict hooks it fires
+		// for nested subtests too: their output is still this leaf's output, and a
+		// reader showing one case wants to see it.
+		leafOutput := func(pkg, test, chunk string) {
+			if !emitLeafOutput || chunk == "" {
+				return
+			}
+			if rel := suiteLeafPath(pkg, test); rel != "" {
+				_ = prog.LeafOutput(rel, chunk)
+			}
 		}
 		// Quiet progress dots only; verbose streams Output events instead.
 		// Warm leaf-cache skips (identity in this-run skip set) print grey
@@ -1152,8 +1173,15 @@ func runGoTestJSONOnce(goTestBin, runDir string, flagArgs, packageArgs []string,
 						res.vcsStatusError = msg
 					}
 				}
+				// Failure tail for the leaf_end tooltip: leaf-level only, so a nested
+				// subtest's output cannot masquerade as the leaf's failure evidence.
 				if ev.Output != "" && ev.Test != "" && isCountableSuiteLeaf(ev.Package, ev.Test) {
 					appendProgressOutput(testKey(ev.Package, ev.Test), ev.Output)
+				}
+				// Per-case log stream: fires for nested subtests too — that output
+				// still belongs to the leaf the reader is looking at.
+				if ev.Output != "" && ev.Test != "" {
+					leafOutput(ev.Package, ev.Test, ev.Output)
 				}
 				// Verbose: stream raw Output (presentation only; counts from pass/fail).
 				if verbose && ev.Output != "" {
@@ -1202,7 +1230,7 @@ func runGoTestJSONOnce(goTestBin, runDir string, flagArgs, packageArgs []string,
 						before := suiteLeafPass + suiteLeafFail + suiteLeafSkip
 						countSuiteLeaf(ev.Package, ev.Test, "pass")
 						if suiteLeafPass+suiteLeafFail+suiteLeafSkip > before {
-							leafRel := suiteLeafRelPath(ev.Test)
+							leafRel := suiteLeafPath(ev.Package, ev.Test)
 							// PutPass before the progress dot so interrupt-after-dots
 							// harnesses (and Ctrl-C) observe a durable store entry
 							// once a pass dot is visible.
@@ -1436,24 +1464,88 @@ func captureVCSStatusFromBuffers(res *goTestJSONResult) {
 	}
 }
 
-// suiteLeafRelPath decodes a go test -json Test name under TestDoctestSuite/
-// into a tree-relative leaf path (reversing RunAll's "/" → "__" encoding).
-// Workspace nests as TestDoctestSuite/<tree>/<leaf>; the leaf segment is returned
-// when multiple segments are present (tree-relative leaf path only).
-func suiteLeafRelPath(test string) string {
+// suiteLeafSegments splits a go test -json Test name into the segments that follow
+// TestDoctestSuite/, or nil when the name is not under it.
+func suiteLeafSegments(test string) []string {
 	prefix := UnifiedSuiteTestName + "/"
 	if !strings.HasPrefix(test, prefix) {
-		return ""
+		return nil
 	}
 	rest := test[len(prefix):]
 	if rest == "" {
+		return nil
+	}
+	return strings.Split(rest, "/")
+}
+
+// suiteLeafDepth is how many leading segments of a suite test name identify the
+// registered leaf: one for a single tree (TestDoctestSuite/<leaf>), two for a
+// workspace/hub run (TestDoctestSuite/<tree>/<leaf>). Anything after that is a
+// t.Run the leaf itself created.
+func suiteLeafDepth(pkg string) int {
+	if strings.Contains(pkg, "/"+core.WorkspaceDirName+"/") ||
+		strings.HasSuffix(pkg, "/"+core.WorkspaceDirName+"/"+core.WorkspaceSuiteDirName) ||
+		strings.Contains(pkg, core.WorkspaceDirName+"/"+core.WorkspaceSuitePkgName) ||
+		strings.Contains(pkg, "__workspace") ||
+		strings.Contains(pkg, "/"+HubDirName+"/") ||
+		strings.HasPrefix(pkg, hubModulePath+"/") ||
+		pkg == hubModulePath+"/suite" {
+		return 2
+	}
+	return 1
+}
+
+// suiteLeafPath decodes a go test -json Test name into the registered leaf path
+// it belongs to (reversing RunAll's "/" → "__" encoding).
+//
+// A leaf that calls t.Run("sub") internally still maps to the leaf: its output and
+// its subtests are the leaf's own, and a reader shows them under one case. This is
+// the answer for leaf_output. It is NOT the answer for verdicts — see
+// isSuiteLeafTest, which additionally requires that no t.Run nesting is present,
+// because a nested subtest reports its own pass/fail and must not be mistaken for
+// the leaf's verdict.
+func suiteLeafPath(pkg, test string) string {
+	segs := suiteLeafSegments(test)
+	if len(segs) < suiteLeafDepth(pkg) {
 		return ""
 	}
-	// Workspace: tree/leaf (real slash from nested t.Run) — keep leaf segment.
-	if i := strings.LastIndex(rest, "/"); i >= 0 {
-		rest = rest[i+1:]
+	leafSeg := segs[suiteLeafDepth(pkg)-1]
+	if leafSeg == "" {
+		return ""
 	}
-	return strings.ReplaceAll(rest, "__", "/")
+	return strings.ReplaceAll(leafSeg, "__", "/")
+}
+
+// suiteLeafIdentity is the full identity of the leaf a test name belongs to: every
+// segment up to and including the leaf, joined with "/". For a single tree that is
+// the leaf path; for a workspace it keeps the tree segment, so six trees that each
+// hold a leaf named "one" stay six cases rather than collapsing into one. It is the
+// dedupe key for verdicts, and it is stable across a nested t.Run because the extra
+// segments are cut off.
+func suiteLeafIdentity(pkg, test string) string {
+	segs := suiteLeafSegments(test)
+	depth := suiteLeafDepth(pkg)
+	if len(segs) < depth {
+		return ""
+	}
+	return strings.Join(segs[:depth], "/")
+}
+
+// isSuiteLeafTest reports whether ev.Test names a registered leaf itself, rather
+// than a t.Run the leaf created inside itself.
+//
+// The distinction is what keeps verdicts honest. A nested subtest emits its own
+// Action=run/pass/fail before the enclosing leaf reports, so treating it as the
+// leaf would write the subtest's pass as the leaf's verdict — and, because a
+// finished verdict is never reopened, the leaf's later failure would be discarded.
+// The leaf would read as passed in the UI and, worse, be stored as a pass in the
+// leaf cache, which skips it on the next run.
+func isSuiteLeafTest(pkg, test string) bool {
+	segs := suiteLeafSegments(test)
+	if len(segs) == 0 {
+		return false
+	}
+	return len(segs) == suiteLeafDepth(pkg)
 }
 
 // streamKeyForLeaf resolves a store key for a suite leaf relative path.

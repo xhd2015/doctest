@@ -174,3 +174,95 @@ func TestNilWriterIsSilent(t *testing.T) {
 		t.Fatalf("Close on nil: %v", err)
 	}
 }
+
+// leaf_output is the only event that carries a leaf's own stdout, so it must show
+// up as its own type with the path a reader filters on — and stay out of the event
+// types a reader may already be parsing for verdicts.
+func TestLeafOutputCarriesItsPath(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "events.jsonl")
+	w, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.LeafOutput("group/a", "hello from a\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.LeafOutput("group/b", "hello from b\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	events := readLines(t, path)
+	if len(events) != 2 {
+		t.Fatalf("got %d events, want 2", len(events))
+	}
+	for i, wantPath := range []string{"group/a", "group/b"} {
+		if got := events[i]["type"]; got != TypeLeafOutput {
+			t.Fatalf("event %d type = %v, want %s", i, got, TypeLeafOutput)
+		}
+		if got := events[i]["path"]; got != wantPath {
+			t.Fatalf("event %d path = %v, want %s", i, got, wantPath)
+		}
+	}
+	// A new event type is additive: readers keyed on the v1 schema still parse it.
+	if got := events[0]["schema_version"]; got != float64(SchemaVersion) {
+		t.Fatalf("schema_version = %v, want %d", got, SchemaVersion)
+	}
+}
+
+// An empty chunk carries nothing; writing nothing beats writing an empty event a
+// reader has to filter out of every case's log.
+func TestLeafOutputSkipsEmpty(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "events.jsonl")
+	w, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.LeafOutput("group/a", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.LeafOutput("", "orphan\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if events := readLines(t, path); len(events) != 0 {
+		t.Fatalf("got %d events, want none", len(events))
+	}
+}
+
+// A leaf that prints more than the chunk cap is split, and the pieces must
+// concatenate back to exactly what was printed — a reader rebuilds the log by
+// appending chunks in arrival order.
+func TestLeafOutputSplitsLongChunksLosslessly(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "events.jsonl")
+	w, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := strings.Repeat("x", 100) + "\n"
+	original := strings.Repeat(line, (3*MaxLeafOutputChunk)/len(line))
+	if err := w.LeafOutput("group/a", original); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	events := readLines(t, path)
+	if len(events) < 3 {
+		t.Fatalf("got %d events, want the chunk split", len(events))
+	}
+	var rebuilt strings.Builder
+	for i, ev := range events {
+		chunk, _ := ev["chunk"].(string)
+		if len(chunk) > MaxLeafOutputChunk {
+			t.Fatalf("event %d chunk is %d bytes, over the %d cap", i, len(chunk), MaxLeafOutputChunk)
+		}
+		rebuilt.WriteString(chunk)
+	}
+	if rebuilt.String() != original {
+		t.Fatalf("reassembled %d bytes, want %d", rebuilt.Len(), len(original))
+	}
+}
