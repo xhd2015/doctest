@@ -127,7 +127,7 @@ func estimateTreeWeight(dir string) int {
 			return nil
 		}
 		if d.IsDir() {
-			if d.Name() == "testdata" {
+			if skipDiscoveryDir(d.Name()) {
 				return filepath.SkipDir
 			}
 			return nil
@@ -192,7 +192,7 @@ func FindDotDotDotDirs(basePath string) ([]string, error) {
 			if !d.IsDir() || path == absBase {
 				return nil
 			}
-			if d.Name() == "testdata" {
+			if skipDiscoveryDir(d.Name()) {
 				return filepath.SkipDir
 			}
 			if hasFile(path, "DOCTEST.md") {
@@ -283,7 +283,7 @@ func FindDOCTestDirs(cwd string) ([]string, error) {
 		if !d.IsDir() {
 			return nil
 		}
-		if d.Name() == "testdata" {
+		if skipDiscoveryDir(d.Name()) {
 			return filepath.SkipDir
 		}
 		if path == moduleRoot {
@@ -538,4 +538,19 @@ func FindDOCTestDirsWithBase(cwd, basePath string) ([]string, error) {
 		}
 	}
 	return filtered, nil
+}
+
+// skipDiscoveryDir reports a directory that can never be a doctest tree.
+//
+// .doctest-capture is capture's own scratch space: each synthetic tree carries
+// a DOCTEST.md, so walking one publishes a phantom tree (observed in a consumer
+// repo as a fake API named after a leftover run directory). An older capture
+// wrote it inside the tree it captured, so skipping it also cleans up after
+// those leftovers instead of asking anyone to delete them by hand.
+func skipDiscoveryDir(name string) bool {
+	switch name {
+	case "testdata", ".doctest-capture":
+		return true
+	}
+	return false
 }

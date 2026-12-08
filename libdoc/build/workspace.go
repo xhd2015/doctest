@@ -745,7 +745,7 @@ func workspaceProjectTestConfigApply(goTestBin string, preps []TreePrep, userOve
 			continue
 		}
 		// Empty suite path → always request include-as (gen/hub ≠ project).
-		return applyProjectTestConfig(goTestBin, modRoot, modPath, "", allBridges, userOverlay)
+		return applyProjectTestConfig(goTestBin, modRoot, modPath, "", allBridges, userOverlay, "")
 	}
 	// No config file: still try include-as from first prep module (xgo only).
 	if strings.TrimSpace(goTestBin) == "xgo" {

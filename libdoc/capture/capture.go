@@ -24,7 +24,7 @@ import (
 
 	"github.com/xhd2015/doctest/libdoc/core"
 	"github.com/xhd2015/doctest/libdoc/nodedata"
-	"github.com/xhd2015/doctest/libdoc/runner"
+	"github.com/xhd2015/doctest/libdoc/build"
 )
 
 // Node is one directory of the tree that declares data.
@@ -130,6 +130,11 @@ type Options struct {
 
 	// W is the progress writer; nil discards progress.
 	W io.Writer
+
+	// ExtraEnv are KEY=value overrides for the child go test of every capture
+	// (for example GOTOOLCHAIN chosen from the project's go constraints). They
+	// reach the child through core.Options.CaptureEnv, never os.Setenv.
+	ExtraEnv []string
 }
 
 // RootResult is one tree's capture outcome.
@@ -166,8 +171,6 @@ func Capture(root string, opts Options) ([]Result, error) {
 func CaptureRoots(roots []string, opts Options) ([]RootResult, error) {
 	workDirs := make(map[string]string) // module root → work dir
 	cleanups := make(map[string]bool)
-	os.Setenv(core.EnvCapture, "1")
-	defer os.Unsetenv(core.EnvCapture)
 
 	results := make([]RootResult, 0, len(roots))
 	for i, root := range roots {
@@ -183,15 +186,24 @@ func CaptureRoots(roots []string, opts Options) ([]RootResult, error) {
 		}
 		work, ok := workDirs[modRoot]
 		if !ok {
-			work = filepath.Join(modRoot, ".doctest-capture", fmt.Sprintf("run-%d", os.Getpid()))
-			workDirs[modRoot] = work
-			if err := os.MkdirAll(work, 0o755); err != nil {
-				return nil, err
+			// A unique directory per call: an in-process caller may capture
+			// several trees at once, and a PID-derived name would let them
+			// delete each other's files.
+			work, err = os.MkdirTemp(filepath.Join(modRoot, ".doctest-capture"), "run-")
+			if err != nil {
+				if mkErr := os.MkdirAll(filepath.Join(modRoot, ".doctest-capture"), 0o755); mkErr != nil {
+					return nil, mkErr
+				}
+				work, err = os.MkdirTemp(filepath.Join(modRoot, ".doctest-capture"), "run-")
+				if err != nil {
+					return nil, err
+				}
 			}
+			workDirs[modRoot] = work
 			if !opts.Keep && !cleanups[modRoot] {
 				cleanups[modRoot] = true
-				// Another capture process may be using a different run directory
-				// under the same module. Remove only this process's own files.
+				// Another capture may be using a different run directory under
+				// the same module. Remove only this call's own files.
 				ownWork := work
 				defer func() {
 					_ = os.RemoveAll(ownWork)
@@ -240,19 +252,29 @@ func captureOne(root, work string, opts Options) ([]Result, error) {
 		if err := os.MkdirAll(outDir, 0o755); err != nil {
 			return nil, err
 		}
-		os.Setenv(nodedata.EnvCaptureOut, outDir)
 		var stdout, stderr bytes.Buffer
-		args := []string{dir, "-count=1"}
 		var out, errOut io.Writer = &stdout, &stderr
 		if opts.Verbose {
-			args = append(args, "-v")
 			if opts.W != nil {
 				fmt.Fprintf(opts.W, "capture %s\n", displayPath(n.Path))
 				stream := &synchronizedWriter{writer: opts.W}
 				out, errOut = io.MultiWriter(&stdout, stream), io.MultiWriter(&stderr, stream)
 			}
 		}
-		runErr := runner.TestWithWriters(args, out, errOut)
+		// Same build pipeline `doctest test` uses (project test.config.json,
+		// pre_test hooks, xgo instrumentation), reached in-process so a host
+		// server does not inherit a CLI session's SIGINT handler. The snapshot
+		// directory travels on Options, never the process environment.
+		_, runErr := build.TestWithStats(dir, core.Options{
+			Capture:               true,
+			CaptureOut:            outDir,
+			CaptureEnv:            opts.ExtraEnv,
+			Count:                 1,
+			Verbose:               opts.Verbose,
+			Stdout:                out,
+			Stderr:                errOut,
+			SuppressResultSummary: true,
+		})
 		output := stderr.String() + "\n" + stdout.String()
 		snap, readErr := nodedata.ReadFile(filepath.Join(outDir, "snapshot.json"))
 		if readErr == nil && runErr != nil {

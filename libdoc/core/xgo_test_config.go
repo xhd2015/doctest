@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/xhd2015/xgo/support/goinfo"
 	"github.com/xhd2015/xgo/support/testconfig"
 )
 
@@ -157,6 +158,48 @@ func ValidateXgoTestConfigGoVersion(cfg *XgoTestConfig, goBinary string) error {
 		return nil
 	}
 	return testconfig.ValidateGoConstraint(cfg.Go, goBinary)
+}
+
+// ValidateXgoTestConfigGoToolchain enforces go.min/go.max against an explicit
+// toolchain selection rather than the host binary.
+//
+// An in-process caller may ask the child go test to run under GOTOOLCHAIN
+// (a project pinned to go.max, say). Probing the host binary then compares the
+// machine's Go against the project's cap and refuses a run that would actually
+// be fine, because the child never uses the host version. gotoolchain is the
+// value of GOTOOLCHAIN ("go1.20", "local", …); "" or "local" keeps host
+// behaviour.
+func ValidateXgoTestConfigGoToolchain(cfg *XgoTestConfig, goBinary, gotoolchain string) error {
+	if cfg == nil {
+		return nil
+	}
+	selector := strings.TrimPrefix(strings.TrimSpace(gotoolchain), "")
+	selector = strings.TrimPrefix(selector, "go")
+	if selector == "" || selector == "local" {
+		return testconfig.ValidateGoConstraint(cfg.Go, goBinary)
+	}
+	version, err := goinfo.ParseGoVersionNumber(selector)
+	if err != nil || version == nil {
+		// An unparsable selector is not a version to compare; leave the decision
+		// to the child go process rather than guessing here.
+		return nil
+	}
+	if cfg.Go == nil {
+		return nil
+	}
+	if cfg.Go.Min != "" {
+		minVer, _ := goinfo.ParseGoVersionNumber(strings.TrimPrefix(cfg.Go.Min, "go"))
+		if minVer != nil && testconfig.CompareGoVersion(version, minVer, true) < 0 {
+			return fmt.Errorf("go version go%s < %s", selector, cfg.Go.Min)
+		}
+	}
+	if cfg.Go.Max != "" {
+		maxVer, _ := goinfo.ParseGoVersionNumber(strings.TrimPrefix(cfg.Go.Max, "go"))
+		if maxVer != nil && testconfig.CompareGoVersion(version, maxVer, true) > 0 {
+			return fmt.Errorf("go version go%s > %s", selector, cfg.Go.Max)
+		}
+	}
+	return nil
 }
 
 // ApplyPreTestHooks expands unified config placeholders (substring Contains /

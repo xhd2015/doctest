@@ -160,6 +160,26 @@ type Options struct {
 	// Unrelated to gen wipe / orphan prune (see GenBatch).
 	SessionID string
 
+	// Capture builds the suite for `doctest data`: every selected case runs
+	// only its setup chain and writes a snapshot instead of calling Run/Assert.
+	// It replaces the process-wide DOCTEST_CAPTURE env that discovery used to
+	// read, so an in-process capture cannot switch unrelated work into capture
+	// mode.
+	Capture bool
+
+	// CaptureOut is the directory the generated capture tests write
+	// snapshot.json into. Threaded into the child go test via cmd.Env
+	// key-replace (DOCTEST_CAPTURE_OUT), never written with os.Setenv.
+	// Ignored unless Capture is set.
+	CaptureOut string
+
+	// CaptureEnv are extra KEY=value overrides for the child go test during a
+	// capture (e.g. GOTOOLCHAIN selected from the project's go constraints).
+	// Merged onto the same extraEnv list the project's test.config.json uses,
+	// so capture never needs a process-wide os.Setenv. Ignored unless Capture
+	// is set.
+	CaptureEnv []string
+
 	// GenBatch tracks throwaway-gen wipe-once (-a) and desired emit paths for
 	// orphan prune. Pointer is shared across multi-tree PrepareTree copies.
 	// Set once per CLI Run; library multi-tree tests should share one pointer.

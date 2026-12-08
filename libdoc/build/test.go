@@ -117,6 +117,13 @@ func TestWithStats(dir string, opts core.Options) (stats TestRunStats, err error
 			return TestRunStats{Phases: phases, Skipped: skipped}, err
 		}
 	}
+	// Discovery no longer reads a process-wide capture env; the caller decides.
+	// The assembler emits writeCaptureBlock per case from tc.Capture.
+	if opts.Capture {
+		for i := range cases {
+			cases[i].Capture = true
+		}
+	}
 	track("discover", tDiscover)
 	if len(cases) == 0 {
 		_ = startLog(0)
@@ -266,7 +273,7 @@ func TestWithStats(dir string, opts core.Options) (stats TestRunStats, err error
 	// (mapping-gen module is typically "testcase"). pre_test hooks share the same
 	// single config load. User -overlay seeds the driver file before hooks.
 	suiteModPath := suiteModulePath(runDir)
-	xgoApply, preTestApply, err := applyProjectTestConfig(goTestBin, ctx.modRoot, ctx.modPath, suiteModPath, ctx.vendorBridges, opts.Overlay)
+	xgoApply, preTestApply, err := applyProjectTestConfig(goTestBin, ctx.modRoot, ctx.modPath, suiteModPath, ctx.vendorBridges, opts.Overlay, captureGoToolchain(opts))
 	if err != nil {
 		stats.Phases = phases
 		return stats, err
@@ -359,6 +366,19 @@ func TestWithStats(dir string, opts core.Options) (stats TestRunStats, err error
 	}
 	var result goTestJSONResult
 	var goTestErr error
+	// Capture adds its own child env (snapshot output dir, toolchain override)
+	// to the same list the project config produced. Both are cmd.Env
+	// key-replace only: an in-process capture must not mutate the host env.
+	if opts.Capture {
+		captureEnv := make([]string, 0, len(opts.CaptureEnv)+1)
+		if opts.CaptureOut != "" {
+			captureEnv = append(captureEnv, "DOCTEST_CAPTURE_OUT="+opts.CaptureOut)
+		}
+		captureEnv = append(captureEnv, opts.CaptureEnv...)
+		if len(captureEnv) > 0 {
+			xgoApply.Env = append(append([]string(nil), xgoApply.Env...), captureEnv...)
+		}
+	}
 	if singlePkgInvocations {
 		result, goTestErr = runGoTestJSONPerPackage(goTestBin, runDir, flagArgs, packageArgs, sessionID, goCache, opts.MetricsNestSink, leafSkipEnv, xgoApply.Env, xgoApply.ProgArgs, leafKeys, stdout, style, opts.Verbose, emitLeafOutput, prog)
 	} else {
@@ -449,7 +469,7 @@ func TestWithStats(dir string, opts core.Options) (stats TestRunStats, err error
 // Hook artifacts belong to the source project's durable mapping-gen root, not
 // the generated suite directory that happens to invoke the hook.
 // userOverlay is the optional abs path from doctest test -overlay/--overlay.
-func applyProjectTestConfig(goTestBin, projectRoot, projectModPath, suiteModPath string, bridges []core.VendorBridgeMapping, userOverlay string) (core.XgoTestConfigApply, core.PreTestHookApply, error) {
+func applyProjectTestConfig(goTestBin, projectRoot, projectModPath, suiteModPath string, bridges []core.VendorBridgeMapping, userOverlay, goToolchain string) (core.XgoTestConfigApply, core.PreTestHookApply, error) {
 	cfgPath := core.FindXgoTestConfigPath(projectRoot)
 	var cfg *core.XgoTestConfig
 	if cfgPath != "" {
@@ -461,7 +481,9 @@ func applyProjectTestConfig(goTestBin, projectRoot, projectModPath, suiteModPath
 	}
 	// Enforce go.min/go.max before xgo flags and pre_test (xgo explorer parity).
 	// Applies for both go and xgo drivers when the project declares constraints.
-	if err := core.ValidateXgoTestConfigGoVersion(cfg, "go"); err != nil {
+	// A capture may have already chosen the toolchain the child will use; the
+	// check must judge that version, not the host's.
+	if err := core.ValidateXgoTestConfigGoToolchain(cfg, "go", goToolchain); err != nil {
 		return core.XgoTestConfigApply{}, core.PreTestHookApply{}, err
 	}
 	xgoApply, err := core.ApplyLoadedXgoTestConfig(goTestBin, cfgPath, cfg, projectRoot, projectModPath, suiteModPath)
@@ -1792,4 +1814,19 @@ func resolveWorkspaceGoTestBinary(preps []TreePrep, opts core.Options) (string, 
 		return "", err
 	}
 	return cmd, nil
+}
+
+// captureGoToolchain returns the GOTOOLCHAIN a capture asked the child to run
+// under, so the go.min/go.max check judges the version that will actually run
+// instead of the host's.
+func captureGoToolchain(opts core.Options) string {
+	if !opts.Capture {
+		return ""
+	}
+	for _, kv := range opts.CaptureEnv {
+		if name, value, ok := strings.Cut(kv, "="); ok && name == "GOTOOLCHAIN" {
+			return value
+		}
+	}
+	return ""
 }
