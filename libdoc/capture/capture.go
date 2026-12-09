@@ -189,15 +189,16 @@ func CaptureRoots(roots []string, opts Options) ([]RootResult, error) {
 			// A unique directory per call: an in-process caller may capture
 			// several trees at once, and a PID-derived name would let them
 			// delete each other's files.
-			work, err = os.MkdirTemp(filepath.Join(modRoot, ".doctest-capture"), "run-")
+			// Scratch lives in doctest's own cache, never in the project tree: a
+			// synthetic tree carries a DOCTEST.md, so a work dir under the module
+			// would show up in git status and confuse tree discovery.
+			scratch, mkErr := captureScratchDir(modRoot)
+			if mkErr != nil {
+				return nil, mkErr
+			}
+			work, err = os.MkdirTemp(scratch, "run-")
 			if err != nil {
-				if mkErr := os.MkdirAll(filepath.Join(modRoot, ".doctest-capture"), 0o755); mkErr != nil {
-					return nil, mkErr
-				}
-				work, err = os.MkdirTemp(filepath.Join(modRoot, ".doctest-capture"), "run-")
-				if err != nil {
-					return nil, err
-				}
+				return nil, err
 			}
 			workDirs[modRoot] = work
 			if !opts.Keep && !cleanups[modRoot] {
@@ -407,6 +408,24 @@ func writeTree(dir, root string, n Node, doctestMD []byte) error {
 const syntheticAssert = "# Capture\n\n```go\n" +
 	"import (\n\t\"testing\"\n\n\t\"github.com/xhd2015/doctest/session\"\n)\n\n" +
 	"func Assert(t *testing.T, d *session.Doctest, req *Request, resp *Response, err error) {}\n```\n"
+
+// captureScratchDir is the per-module scratch area for a capture run, under
+// doctest's cache directory.
+func captureScratchDir(modRoot string) (string, error) {
+	cache, err := core.CacheHome()
+	if err != nil {
+		return "", err
+	}
+	abs, err := filepath.Abs(modRoot)
+	if err != nil {
+		return "", err
+	}
+	dir := filepath.Join(cache, "doctest", "capture-scratch", filepath.ToSlash(abs))
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	return dir, nil
+}
 
 func slug(p string) string {
 	if p == "" {

@@ -1,0 +1,459 @@
+package preview
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+
+	"github.com/xhd2015/doctest/libdoc/core"
+)
+
+// Options configures one preview.
+type Options struct {
+	// TreeRoot is the doctest tree directory (the one holding DOCTEST.md).
+	TreeRoot string
+	// Node is the tree-relative item to preview; "" is the tree's own root.
+	Node string
+	// Whitelist are import patterns to link for real. When empty, the project's
+	// test.config.json preview.whitelist is used.
+	Whitelist []string
+	// Keep leaves the generated module on disk for inspection.
+	Keep bool
+	// Verbose streams the go command output.
+	Verbose bool
+	// W receives verbose output when set.
+	W interface{ Write([]byte) (int, error) }
+}
+
+// Result is what a preview produced.
+type Result struct {
+	// Request is the marshalled Request JSON.
+	Request json.RawMessage
+	// SetupChain lists the SETUP.md files that were applied, root first.
+	SetupChain []string
+	// Stubs lists import paths that were replaced.
+	Stubs []string
+	// ModuleDir is where the preview module lives in the cache.
+	ModuleDir string
+	// Cached reports whether the run reused an already-built binary.
+	Cached bool
+}
+
+// Run builds and runs a preview for one item.
+//
+// The whole point is to avoid the real pipeline: no xgo, no generated suite, no
+// running the service. Only the Setup chain runs, so the cost is one small
+// `go test -c` instead of instrumenting and linking the entire project.
+func Run(opts Options) (*Result, error) {
+	treeRoot, err := filepath.Abs(opts.TreeRoot)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := os.Stat(filepath.Join(treeRoot, "DOCTEST.md")); err != nil {
+		return nil, fmt.Errorf("%s is not a doctest tree (no DOCTEST.md)", treeRoot)
+	}
+	modRoot, modPath, ok := core.FindModuleRoot(treeRoot)
+	if !ok {
+		return nil, fmt.Errorf("no go.mod above %s", treeRoot)
+	}
+
+	chain, err := setupChain(treeRoot, opts.Node)
+	if err != nil {
+		return nil, err
+	}
+	contents := make([]struct{ Path, Text string }, 0, len(chain))
+	// The tree's DOCTEST.md declares Request and Response, so it has to be
+	// parsed with the chain: a Setup assigns fields of a type defined there.
+	if b, err := os.ReadFile(filepath.Join(treeRoot, "DOCTEST.md")); err == nil {
+		contents = append(contents, struct{ Path, Text string }{treeRoot + "/DOCTEST.md", string(b)})
+	}
+	for _, rel := range chain {
+		b, err := os.ReadFile(filepath.Join(treeRoot, filepath.FromSlash(rel)))
+		if err != nil {
+			return nil, err
+		}
+		contents = append(contents, struct{ Path, Text string }{filepath.Join(treeRoot, filepath.FromSlash(rel)), string(b)})
+	}
+
+	// The project declares which packages a preview must link; falling back to a
+	// caller list only keeps a bare invocation working.
+	whitelist := opts.Whitelist
+	if cfg, cfgErr := core.LoadXgoTestConfig(core.FindXgoTestConfigPath(modRoot)); cfgErr == nil && cfg != nil && cfg.Preview != nil && len(cfg.Preview.Whitelist) > 0 {
+		whitelist = cfg.Preview.Whitelist
+	}
+
+	sources, err := parseSetupBlocks(contents)
+	if err != nil {
+		return nil, err
+	}
+	if len(sources) == 0 {
+		return nil, fmt.Errorf("%s has no Setup to run", displayNode(opts.Node))
+	}
+
+	// Every import and selector across the chain.
+	var imports []importRef
+	var symbols []selector
+	for _, s := range sources {
+		imports = append(imports, s.Imports...)
+		symbols = append(symbols, s.Symbols...)
+	}
+
+	mappingRoot, _, err := core.CacheMappingGenRoot(modRoot)
+	if err != nil {
+		return nil, err
+	}
+	// A generated workspace carries the dependency graph a vendored project
+	// needs. Without one (a small project, or a test fixture) the project's own
+	// go.mod is the whole truth.
+	baseGoModPath := filepath.Join(mappingRoot, "go.mod")
+	if _, statErr := os.Stat(baseGoModPath); statErr != nil {
+		baseGoModPath = filepath.Join(modRoot, "go.mod")
+	}
+	goMod, err := readGoMod(baseGoModPath)
+	if err != nil {
+		return nil, err
+	}
+	// The project's own requirements and replaces are the only reliable way to
+	// resolve its imports offline: a vendored repo has no version tags for its
+	// internal modules, and 268 replace directives hand-written here would drift
+	// the moment the project adds a dependency. Copy the directives verbatim and
+	// point every replace at the project directory it resolves to.
+	goMod.absorbReplaces(modRoot)
+
+	key := previewKey(modPath, opts.Node, contents, whitelist)
+	moduleDir, err := previewModuleDir(modRoot)
+	if err != nil {
+		return nil, err
+	}
+	pkgDir := previewPackageDir(moduleDir, key)
+	if err := os.MkdirAll(moduleDir, 0o755); err != nil {
+		return nil, err
+	}
+
+	// Module files are written once per project, not once per item: they carry
+	// the whole dependency graph, and rewriting them for every item would make
+	// the go command re-resolve it.
+	// Copy the generated workspace's module file wholesale rather than
+	// reconstructing it. That file is 1000+ lines of interleaved require/replace
+	// pairs pinning every vendored module to an absolute path; any pair left out
+	// makes the go command re-resolve the missing one over the network, which
+	// measured at 59-120s for a second item. Only the module path is renamed.
+	goModPath := filepath.Join(moduleDir, "go.mod")
+	if _, statErr := os.Stat(goModPath); os.IsNotExist(statErr) {
+		baseGoMod, readErr := os.ReadFile(baseGoModPath)
+		if readErr != nil {
+			return nil, readErr
+		}
+		renamed := renameModulePath(string(baseGoMod), "doctest-preview")
+		if err := os.WriteFile(goModPath, []byte(renamed), 0o644); err != nil {
+			return nil, err
+		}
+	}
+	if baseGoSum, sumErr := os.ReadFile(filepath.Join(mappingRoot, "go.sum")); sumErr == nil {
+		goSumPath := filepath.Join(moduleDir, "go.sum")
+		if _, statErr := os.Stat(goSumPath); os.IsNotExist(statErr) {
+			if err := os.WriteFile(goSumPath, baseGoSum, 0o644); err != nil {
+				return nil, err
+			}
+		}
+	}
+
+	// Regenerate this item's sources, but leave its compiled binary alone: the
+	// directory is keyed by the hash of those sources, so a binary that is
+	// already there was built from exactly them.
+	if err := os.RemoveAll(filepath.Join(pkgDir, "stubs")); err != nil {
+		return nil, err
+	}
+	_ = os.Remove(filepath.Join(pkgDir, "preview_test.go"))
+	plan, err := buildStubPlan(modPath, modRoot, imports, symbols, whitelist, pkgDir)
+	if err != nil {
+		return nil, err
+	}
+	modOpts := ModuleOptions{
+		Dir:        pkgDir,
+		ModulePath: "doctest-preview",
+		Sources:    sources,
+		Plan:       plan,
+		StubRoot:   pkgDir,
+		ModuleRoot: moduleDir,
+	}
+	if err := writePackage(modOpts); err != nil {
+		return nil, err
+	}
+
+	binPath := filepath.Join(pkgDir, "preview.test")
+	overlay := filepath.Join(mappingRoot, "__overlay", "overlay.json")
+	if _, statErr := os.Stat(overlay); statErr != nil {
+		overlay = ""
+	}
+	// The package directory is keyed by the hash of everything that shapes the
+	// generated source, so an existing binary already matches this request.
+	cached := false
+	if _, statErr := os.Stat(binPath); statErr == nil {
+		cached = true
+	}
+	if !cached {
+		if err := buildPreview(moduleDir, binPath, overlay, opts); err != nil {
+			return nil, err
+		}
+	}
+	outPath := filepath.Join(pkgDir, "request.json")
+	if err := runPreview(binPath, outPath, opts); err != nil {
+		return nil, err
+	}
+	raw, err := os.ReadFile(outPath)
+	if err != nil {
+		return nil, fmt.Errorf("preview produced no Request: %w", err)
+	}
+	if !opts.Keep {
+		_ = os.Remove(outPath)
+	}
+
+	stubs := make([]string, 0, len(plan.Stubs))
+	for p := range plan.Stubs {
+		stubs = append(stubs, p)
+	}
+	return &Result{Request: raw, SetupChain: chain, Stubs: stubs, ModuleDir: pkgDir, Cached: cached}, nil
+}
+
+// setupChain lists the SETUP.md files that apply to node, root first.
+func setupChain(treeRoot, node string) ([]string, error) {
+	clean := strings.Trim(filepath.ToSlash(node), "/")
+	if clean == "." {
+		clean = ""
+	}
+	var chain []string
+	add := func(rel string) error {
+		name := filepath.Join(treeRoot, filepath.FromSlash(rel), "SETUP.md")
+		info, err := os.Lstat(name)
+		if os.IsNotExist(err) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("not a regular file: %s", name)
+		}
+		if rel == "" {
+			chain = append(chain, "SETUP.md")
+		} else {
+			chain = append(chain, rel+"/SETUP.md")
+		}
+		return nil
+	}
+	if err := add(""); err != nil {
+		return nil, err
+	}
+	if clean == "" {
+		return chain, nil
+	}
+	parts := strings.Split(clean, "/")
+	for i := range parts {
+		if err := add(strings.Join(parts[:i+1], "/")); err != nil {
+			return nil, err
+		}
+	}
+	return chain, nil
+}
+
+func displayNode(node string) string {
+	if node == "" {
+		return ". (root)"
+	}
+	return node
+}
+
+// previewKey is the cache key: the item plus every input that changes what the
+// generated module contains.
+//
+// Content, not timestamps: a Setup edited and reverted must hit the same binary.
+func previewKey(modPath, node string, contents []struct{ Path, Text string }, whitelist []string) string {
+	h := sha256.New()
+	fmt.Fprintf(h, "mod\x00%s\x00node\x00%s\x00", modPath, node)
+	for _, c := range contents {
+		fmt.Fprintf(h, "file\x00%s\x00%s\x00", c.Path, c.Text)
+	}
+	for _, w := range whitelist {
+		fmt.Fprintf(h, "wl\x00%s\x00", w)
+	}
+	return hex.EncodeToString(h.Sum(nil))[:16]
+}
+
+// previewModuleDir puts the module under the existing doctest cache, not in the
+// project tree: a preview must never look like a doctest tree to discovery and
+// must never show up in git status.
+//
+// It sits inside the project's mapping-gen root on purpose. That directory
+// already carries the go.mod/go.sum a generated suite builds against: a vendor
+// tree has no version tags, so every dependency is expressed there as an
+// absolute `replace`. Reusing it means a preview resolves exactly what a doctest
+// run would, instead of trying to reach the network for internal modules.
+func previewModuleDir(modRoot string) (string, error) {
+	mappingRoot, _, err := core.CacheMappingGenRoot(modRoot)
+	if err != nil {
+		return "", err
+	}
+	// One module for every preview of this project, with one package per item
+	// key. A per-key module root would re-resolve the whole dependency graph on
+	// the first preview of each item: measured at 49s for a second item, versus
+	// 2.5s once the module is already known to the go command.
+	return filepath.Join(mappingRoot, "preview"), nil
+}
+
+// renameModulePath replaces the module directive, leaving every requirement and
+// replace untouched.
+func renameModulePath(goMod, modulePath string) string {
+	lines := strings.Split(goMod, "\n")
+	for i, line := range lines {
+		if strings.HasPrefix(strings.TrimSpace(line), "module ") {
+			lines[i] = "module " + modulePath
+			break
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+// previewPackageDir is the per-item package inside the shared module.
+func previewPackageDir(moduleDir, key string) string {
+	return filepath.Join(moduleDir, key)
+}
+
+// buildPreview compiles the preview module without xgo.
+//
+// -mod=mod is what makes a freshly generated module usable: it has no go.sum of
+// its own, and the project's checksums were copied in beside the sources.
+func buildPreview(dir, binPath, overlay string, opts Options) error {
+	// dir is the module root; the test package is the item directory under it.
+	pkgArg := "./" + filepath.Base(filepath.Dir(binPath))
+	args := []string{"test", "-mod=mod", "-c", "-o", binPath}
+	// A vendor tree without per-module go.mod files needs the same overlay a
+	// doctest run uses; without it module resolution fails on the first vendor
+	// replace it cannot read.
+	if overlay != "" {
+		args = append(args, "-overlay="+overlay)
+	}
+	args = append(args, pkgArg)
+	cmd := exec.Command("go", args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GOFLAGS=")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("preview build failed: %v\n%s", err, tail(string(out), 40))
+	}
+	if opts.Verbose && opts.W != nil {
+		opts.W.Write(out)
+	}
+	return nil
+}
+
+// runPreview executes the compiled test binary.
+func runPreview(binPath, outPath string, opts Options) error {
+	cmd := exec.Command(binPath, "-test.run", "TestPreview", "-test.count=1")
+	cmd.Dir = filepath.Dir(binPath)
+	cmd.Env = append(os.Environ(), "DOCTEST_PREVIEW_OUT="+outPath)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("preview run failed: %v\n%s", err, tail(string(out), 40))
+	}
+	return nil
+}
+
+func tail(s string, n int) string {
+	lines := strings.Split(strings.TrimRight(s, "\n"), "\n")
+	if len(lines) > n {
+		lines = lines[len(lines)-n:]
+	}
+	return strings.Join(lines, "\n")
+}
+
+func hasVendor(modRoot string) bool {
+	st, err := os.Stat(filepath.Join(modRoot, "vendor"))
+	return err == nil && st.IsDir()
+}
+
+// goModInfo is the subset of go.mod a preview module has to reproduce.
+type goModInfo struct {
+	requires  []string
+	replaces  []string
+	goVersion string
+}
+
+// absorbReplaces rewrites relative replace targets to absolute ones.
+//
+// The preview module lives in the cache, so a replace like `=> ./tools/etcd`
+// would resolve against the cache directory and fail. Anything already absolute
+// is left alone.
+func (info *goModInfo) absorbReplaces(modRoot string) {
+	out := make([]string, 0, len(info.replaces))
+	for _, r := range info.replaces {
+		// Format: `path [version] => target`
+		arrow := strings.Index(r, "=>")
+		if arrow < 0 {
+			out = append(out, r)
+			continue
+		}
+		left := strings.TrimSpace(r[:arrow])
+		right := strings.TrimSpace(r[arrow+2:])
+		right = absolutizeReplaceTarget(right, modRoot)
+		out = append(out, left+" => "+right)
+	}
+	info.replaces = out
+}
+
+// absolutizeReplaceTarget resolves a relative filesystem replace target against
+// the project root, leaving module@version targets untouched.
+func absolutizeReplaceTarget(target, modRoot string) string {
+	if target == "" {
+		return target
+	}
+	// A versioned module target looks like `example.com/mod v1.2.3`; only a
+	// path (no space) can be a filesystem location.
+	if strings.Contains(target, " ") {
+		return target
+	}
+	if filepath.IsAbs(target) {
+		return target
+	}
+	if !strings.HasPrefix(target, "./") && !strings.HasPrefix(target, "../") {
+		return target
+	}
+	return filepath.Join(modRoot, target)
+}
+
+// readGoMod copies requirements and replaces so the preview resolves the same
+// versions the project does.
+func readGoMod(path string) (*goModInfo, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	info := &goModInfo{}
+	inRequire := false
+	inReplace := false
+	for _, line := range strings.Split(string(data), "\n") {
+		t := strings.TrimSpace(line)
+		switch {
+		case strings.HasPrefix(t, "go "):
+			info.goVersion = strings.TrimSpace(strings.TrimPrefix(t, "go "))
+		case t == "require (":
+			inRequire = true
+		case t == "replace (":
+			inReplace = true
+		case t == ")":
+			inRequire, inReplace = false, false
+		case inRequire && t != "" && !strings.HasPrefix(t, "//"):
+			info.requires = append(info.requires, t)
+		case inReplace && t != "" && !strings.HasPrefix(t, "//"):
+			info.replaces = append(info.replaces, t)
+		case strings.HasPrefix(t, "replace "):
+			info.replaces = append(info.replaces, strings.TrimSpace(strings.TrimPrefix(t, "replace ")))
+		}
+	}
+	return info, nil
+}

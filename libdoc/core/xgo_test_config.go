@@ -37,6 +37,22 @@ type XgoTestConfig struct {
 	BypassGoFlags bool `json:"bypass_go_flags"`
 	// MockRules are raw JSON objects (re-marshaled for --mock-rule).
 	MockRules []string `json:"-"`
+	// Preview configures `doctest preview`: producing a Request without running
+	// the service. It plays no part in an ordinary test run.
+	Preview *PreviewConfig `json:"preview"`
+}
+
+// PreviewConfig tunes how a preview module is assembled.
+//
+// A preview links only what a Setup actually needs. Every import resolving
+// outside the project module is replaced by a stub unless it matches the
+// whitelist, which is what keeps a preview at a few hundred packages instead
+// of the whole service.
+type PreviewConfig struct {
+	// Whitelist holds import paths that must be linked for real. A pattern is
+	// matched against the import path: `*` matches inside one path element and
+	// `**` matches any number of elements, including none.
+	Whitelist []string `json:"whitelist"`
 }
 
 // PreTestHook is one ordered command declared by test.config.json. Command is
@@ -146,6 +162,17 @@ func parseXgoTestConfig(data []byte) (*XgoTestConfig, error) {
 			return nil, fmt.Errorf("%s pre_test: %w", DefaultXgoTestConfigName, err)
 		}
 		conf.PreTest = hooks
+	}
+	if e, ok := m["preview"]; ok && e != nil {
+		raw, err := json.Marshal(e)
+		if err != nil {
+			return nil, fmt.Errorf("%s preview: %w", DefaultXgoTestConfigName, err)
+		}
+		var pc PreviewConfig
+		if err := json.Unmarshal(raw, &pc); err != nil {
+			return nil, fmt.Errorf("%s preview: %w", DefaultXgoTestConfigName, err)
+		}
+		conf.Preview = &pc
 	}
 	return conf, nil
 }
