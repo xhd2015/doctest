@@ -17,6 +17,15 @@ type setupSource struct {
 	Path string
 	// Body is every top-level declaration the block defines, source verbatim.
 	Body string
+	// Setup is this layer's Setup entry point as a function literal: the text is
+	// `func(params) results { body }`, verbatim except for the name it no longer
+	// carries.
+	//
+	// It is kept apart from Body because a chain is cumulative: every layer that
+	// has a Setup declares the same name, and flattening them into one package
+	// makes the second one a redeclaration. The preview runs them as closures
+	// instead, which is what core's generated suite already does.
+	Setup string
 	// Imports are the block's imports with the alias the author wrote.
 	Imports []importRef
 	// Symbols are the `pkg.Symbol` references the block makes.
@@ -126,7 +135,19 @@ func parseOneSetup(path, block string) (*setupSource, error) {
 		if start < 0 || end > len(block) || start >= end {
 			continue
 		}
-		src.Body += block[start:end] + "\n\n"
+		if fn, ok := setupFunc(decl); ok {
+			text := block[start:end]
+			// Splice the name out by its own position, so nothing the author
+			// wrote around it is rewritten.
+			nameStart := fset.Position(fn.Name.Pos()).Offset - prefixLen - start
+			nameEnd := fset.Position(fn.Name.End()).Offset - prefixLen - start
+			if nameStart < 0 || nameEnd > len(text) || nameStart >= nameEnd {
+				return nil, fmt.Errorf("%s: cannot read Setup signature", path)
+			}
+			src.Setup = "func" + text[nameEnd:]
+		} else {
+			src.Body += block[start:end] + "\n\n"
+		}
 		keptDecls = append(keptDecls, decl)
 	}
 
@@ -149,6 +170,25 @@ func parseOneSetup(path, block string) (*setupSource, error) {
 		})
 	}
 	return src, nil
+}
+
+// setupAsDecl turns a stored Setup literal back into a declaration, so the
+// alias scanner can read it: it parses a whole file and looks for `pkg.X`.
+func setupAsDecl(literal string) string {
+	if strings.TrimSpace(literal) == "" {
+		return ""
+	}
+	return "func Setup" + strings.TrimPrefix(literal, "func")
+}
+
+// setupFunc returns decl as the layer's own Setup entry point, when it is one.
+//
+// Only the free function counts: a method named Setup belongs to a type the
+// block declares and carries its own receiver, so it cannot collide across
+// layers.
+func setupFunc(decl ast.Decl) (*ast.FuncDecl, bool) {
+	fn, ok := decl.(*ast.FuncDecl)
+	return fn, ok && fn.Recv == nil && fn.Name != nil && fn.Name.Name == "Setup"
 }
 
 // moduleWriteOptions describes one preview module to materialise.
@@ -245,7 +285,9 @@ func previewSource(opts ModuleOptions) string {
 	// types for Response, which is not part of a preview.
 	usedAlias := map[string]bool{}
 	for _, src := range opts.Sources {
-		for _, id := range referencedIdents(src.Body) {
+		// Setup is no longer part of Body: it moved to its own closure, and the
+		// imports it alone uses must still survive.
+		for _, id := range referencedIdents(src.Body + "\n" + setupAsDecl(src.Setup)) {
 			usedAlias[id] = true
 		}
 	}
@@ -307,11 +349,15 @@ func previewSource(opts ModuleOptions) string {
 func TestPreview(t *testing.T) {
 	var req Request
 `)
-	for _, src := range opts.Sources {
-		if !strings.Contains(src.Body, "func Setup(") {
+	for i, src := range opts.Sources {
+		if strings.TrimSpace(src.Setup) == "" {
 			continue
 		}
-		b.WriteString("\tif err := Setup(t, nil, &req); err != nil {\n")
+		// Each layer becomes its own closure. A chain is cumulative, so several
+		// layers declare Setup; declaring them side by side in one package is a
+		// redeclaration. Named per layer, the call order below is the chain.
+		fmt.Fprintf(&b, "\tsetup%d := %s\n", i, src.Setup)
+		fmt.Fprintf(&b, "\tif err := setup%d(t, nil, &req); err != nil {\n", i)
 		b.WriteString("\t\tt.Fatalf(\"setup: %v\", err)\n")
 		b.WriteString("\t}\n")
 	}

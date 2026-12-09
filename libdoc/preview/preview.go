@@ -275,7 +275,10 @@ func displayNode(node string) string {
 // Content, not timestamps: a Setup edited and reverted must hit the same binary.
 func previewKey(modPath, node string, contents []struct{ Path, Text string }, whitelist []string) string {
 	h := sha256.New()
-	fmt.Fprintf(h, "mod\x00%s\x00node\x00%s\x00", modPath, node)
+	// The generator's own shape is an input too: when it changes, every item it
+	// described changes with it, and a stale binary would keep answering with the
+	// old behaviour while the sources on disk looked fixed.
+	fmt.Fprintf(h, "gen\x00%s\x00mod\x00%s\x00node\x00%s\x00", previewSourceVersion, modPath, node)
 	for _, c := range contents {
 		fmt.Fprintf(h, "file\x00%s\x00%s\x00", c.Path, c.Text)
 	}
@@ -284,6 +287,13 @@ func previewKey(modPath, node string, contents []struct{ Path, Text string }, wh
 	}
 	return hex.EncodeToString(h.Sum(nil))[:16]
 }
+
+// previewSourceVersion names the shape previewSource emits.
+//
+// Bump it whenever the generated file changes in a way that would compile
+// differently: the package directory is the cache, and it holds the compiled
+// binary as well as the source.
+const previewSourceVersion = "2"
 
 // previewModuleDir puts the module under the existing doctest cache, not in the
 // project tree: a preview must never look like a doctest tree to discovery and
