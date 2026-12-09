@@ -204,8 +204,12 @@ type ModuleOptions struct {
 	Replaces []string
 	// GoVersion is the project's go directive.
 	GoVersion string
-	// Sources are the setup blocks to inline.
+	// Sources are the setup blocks to inline, index-aligned with the layers the
+	// cases name.
 	Sources []setupSource
+	// Cases are the items this package previews. Empty means one item running
+	// every source in order, which is what a single-item caller wants.
+	Cases []caseChain
 	// Plan says which imports become stubs.
 	Plan *stubPlan
 	// StubRoot is where stub package directories were written.
@@ -261,12 +265,35 @@ func goModText(opts ModuleOptions) string {
 	return b.String()
 }
 
-// previewSource builds the single test file that runs every Setup in order and
-// prints the Request the last one left behind.
+// caseChain is one item of a tree: its node, and the sources its chain runs.
 //
-// The Setups run in one function on purpose: a SETUP.md chain is cumulative, and
-// running only the leaf's block would miss the world its parents declare.
+// Index is the node's position in the caller's list, and it is also the name of
+// the file this item writes. The generated source carries it as a literal so the
+// caller can read results back without parsing test output.
+type caseChain struct {
+	Node   string
+	Layers []int
+	Index  int
+}
+
+// previewSource builds the test file that runs every item's Setup chain and
+// writes the Request each one built.
+//
+// Every distinct layer is declared once, as a closure, and every item is a
+// subtest that calls only its own chain: a chain is cumulative, so several
+// layers declare Setup, and several items share a root, and neither may turn
+// into a redeclaration. One package for the whole tree is what lets fifty items
+// cost one link instead of fifty.
 func previewSource(opts ModuleOptions) string {
+	cases := opts.Cases
+	if len(cases) == 0 {
+		layers := make([]int, 0, len(opts.Sources))
+		for i := range opts.Sources {
+			layers = append(layers, i)
+		}
+		cases = []caseChain{{Node: "", Layers: layers, Index: 0}}
+	}
+
 	var b strings.Builder
 	b.WriteString("package preview\n\n")
 
@@ -276,11 +303,13 @@ func previewSource(opts ModuleOptions) string {
 		// Needed by the generated harness below, whatever the Setups import.
 		{"", "encoding/json"},
 		{"", "os"},
+		{"", "path/filepath"},
+		{"", "strconv"},
 		{"", "testing"},
 	}
 	var stubbed []importOut
 	var kept []importOut
-	seen := map[string]bool{"encoding/json": true, "os": true, "testing": true}
+	seen := map[string]bool{"encoding/json": true, "os": true, "path/filepath": true, "strconv": true, "testing": true}
 	// Only aliases the kept declarations mention survive: DOCTEST.md also imports
 	// types for Response, which is not part of a preview.
 	usedAlias := map[string]bool{}
@@ -339,15 +368,19 @@ func previewSource(opts ModuleOptions) string {
 	}
 	b.WriteString(")\n\n")
 
-	// The blocks' declarations.
+	// The blocks' declarations, each file once however many items share it.
 	for _, src := range opts.Sources {
 		b.WriteString(src.Body)
 	}
 
 	b.WriteString(`
-// TestPreview runs the Setup chain and reports the Request it built.
+// TestPreview runs each item's Setup chain and reports the Request it built.
+//
+// One package holds every layer once and every item once, so a tree of fifty
+// items is one link and one process rather than fifty. Each item starts from a
+// zero Request and calls only its own chain, so one item cannot see another's
+// world.
 func TestPreview(t *testing.T) {
-	var req Request
 `)
 	for i, src := range opts.Sources {
 		if strings.TrimSpace(src.Setup) == "" {
@@ -355,28 +388,73 @@ func TestPreview(t *testing.T) {
 		}
 		// Each layer becomes its own closure. A chain is cumulative, so several
 		// layers declare Setup; declaring them side by side in one package is a
-		// redeclaration. Named per layer, the call order below is the chain.
+		// redeclaration. Named per layer, the calls below are the chain.
 		fmt.Fprintf(&b, "\tsetup%d := %s\n", i, src.Setup)
-		fmt.Fprintf(&b, "\tif err := setup%d(t, nil, &req); err != nil {\n", i)
-		b.WriteString("\t\tt.Fatalf(\"setup: %v\", err)\n")
-		b.WriteString("\t}\n")
 	}
-	b.WriteString(`
+	for _, c := range cases {
+		fmt.Fprintf(&b, "\n\tt.Run(%q, func(t *testing.T) {\n", caseName(c.Node))
+		b.WriteString("\t\tvar req Request\n")
+		for _, layer := range c.Layers {
+			if layer < 0 || layer >= len(opts.Sources) || strings.TrimSpace(opts.Sources[layer].Setup) == "" {
+				continue
+			}
+			fmt.Fprintf(&b, "\t\tif err := setup%d(t, nil, &req); err != nil {\n", layer)
+			fmt.Fprintf(&b, "\t\t\twritePreviewError(t, %d, err)\n", c.Index)
+			b.WriteString("\t\t\tt.Fatalf(\"setup: %v\", err)\n")
+			b.WriteString("\t\t}\n")
+		}
+		fmt.Fprintf(&b, "\t\twritePreviewRequest(t, %d, &req)\n", c.Index)
+		b.WriteString("\t})\n")
+	}
+	b.WriteString("}\n")
+	b.WriteString(previewHarness)
+	return b.String()
+}
+
+// caseName is the subtest label of one item. The tree's own root is "" in the
+// API and "." here, which is how it reads in a doctest tree.
+func caseName(node string) string {
+	if node == "" {
+		return "."
+	}
+	return node
+}
+
+// previewHarness is the fixed tail of every generated package: one file per item
+// in the run's output directory, so the caller reads results instead of parsing
+// test output, and a failing item writes its reason rather than vanishing.
+const previewHarness = `
+// previewOutDir is where this run writes its results, one file per item.
+func previewOutDir(t *testing.T) string {
+	t.Helper()
+	dir := os.Getenv("DOCTEST_PREVIEW_OUT_DIR")
+	if dir == "" {
+		t.Fatalf("DOCTEST_PREVIEW_OUT_DIR is not set")
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatalf("create output dir: %v", err)
+	}
+	return dir
+}
+
+// writePreviewRequest records one item's Request.
+func writePreviewRequest(t *testing.T, index int, req *Request) {
+	t.Helper()
 	data, err := json.MarshalIndent(req, "", "  ")
 	if err != nil {
 		t.Fatalf("marshal request: %v", err)
 	}
-	out := os.Getenv("DOCTEST_PREVIEW_OUT")
-	if out == "" {
-		t.Fatalf("DOCTEST_PREVIEW_OUT is not set")
-	}
-	if err := os.WriteFile(out, data, 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(previewOutDir(t), strconv.Itoa(index)+".json"), data, 0o644); err != nil {
 		t.Fatalf("write request: %v", err)
 	}
 }
-`)
-	return b.String()
+
+// writePreviewError records why one item produced no Request.
+func writePreviewError(t *testing.T, index int, cause error) {
+	t.Helper()
+	_ = os.WriteFile(filepath.Join(previewOutDir(t), strconv.Itoa(index)+".err"), []byte(cause.Error()), 0o644)
 }
+`
 
 // stubImportPath is the module-local import path of a generated stub.
 func stubImportPath(opts ModuleOptions, pkg *stubPackage) string {
