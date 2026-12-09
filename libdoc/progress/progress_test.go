@@ -9,6 +9,12 @@ import (
 	"testing"
 )
 
+// asString renders one decoded JSON value for comparison.
+func asString(v any) string {
+	s, _ := v.(string)
+	return s
+}
+
 func readLines(t *testing.T, path string) []map[string]any {
 	t.Helper()
 	f, err := os.Open(path)
@@ -47,13 +53,13 @@ func TestWritesOneLinePerEvent(t *testing.T) {
 	if err := w.RunStart("/tree", 2); err != nil {
 		t.Fatalf("RunStart: %v", err)
 	}
-	if err := w.LeafStart("a/one"); err != nil {
+	if err := w.LeafStart("/tree", "a/one"); err != nil {
 		t.Fatalf("LeafStart: %v", err)
 	}
-	if err := w.LeafEnd("a/one", "pass", 12e6, false, ""); err != nil {
+	if err := w.LeafEnd("/tree", "a/one", "pass", 12e6, false, ""); err != nil {
 		t.Fatalf("LeafEnd: %v", err)
 	}
-	if err := w.LeafEnd("a/two", "fail", 3e6, false, "boom"); err != nil {
+	if err := w.LeafEnd("/tree", "a/two", "fail", 3e6, false, "boom"); err != nil {
 		t.Fatalf("LeafEnd: %v", err)
 	}
 	if err := w.RunEnd("/tree", 1, 1, 0, 2, false, 20e6); err != nil {
@@ -105,7 +111,7 @@ func TestOpenTruncatesAPreviousRun(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
-	if err := w.LeafStart("fresh"); err != nil {
+	if err := w.LeafStart("/tree", "fresh"); err != nil {
 		t.Fatalf("LeafStart: %v", err)
 	}
 	if err := w.Close(); err != nil {
@@ -129,7 +135,7 @@ func TestLeafEndKeepsOnlyTheTailOfTheOutput(t *testing.T) {
 		b.WriteString("noise line that should be dropped\n")
 	}
 	b.WriteString("--- FAIL: keep me\n")
-	if err := w.LeafEnd("x", "fail", 1, false, b.String()); err != nil {
+	if err := w.LeafEnd("/tree", "x", "fail", 1, false, b.String()); err != nil {
 		t.Fatalf("LeafEnd: %v", err)
 	}
 	if err := w.Close(); err != nil {
@@ -161,10 +167,10 @@ func TestNilWriterIsSilent(t *testing.T) {
 	if err := w.RunStart("t", 0); err != nil {
 		t.Fatalf("RunStart on nil: %v", err)
 	}
-	if err := w.LeafStart("x"); err != nil {
+	if err := w.LeafStart("/tree", "x"); err != nil {
 		t.Fatalf("LeafStart on nil: %v", err)
 	}
-	if err := w.LeafEnd("x", "pass", 0, false, ""); err != nil {
+	if err := w.LeafEnd("/tree", "x", "pass", 0, false, ""); err != nil {
 		t.Fatalf("LeafEnd on nil: %v", err)
 	}
 	if err := w.RunEnd("t", 0, 0, 0, 0, true, 0); err != nil {
@@ -184,10 +190,10 @@ func TestLeafOutputCarriesItsPath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := w.LeafOutput("group/a", "hello from a\n"); err != nil {
+	if err := w.LeafOutput("/tree", "group/a", "hello from a\n"); err != nil {
 		t.Fatal(err)
 	}
-	if err := w.LeafOutput("group/b", "hello from b\n"); err != nil {
+	if err := w.LeafOutput("/tree", "group/b", "hello from b\n"); err != nil {
 		t.Fatal(err)
 	}
 	if err := w.Close(); err != nil {
@@ -219,10 +225,10 @@ func TestLeafOutputSkipsEmpty(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := w.LeafOutput("group/a", ""); err != nil {
+	if err := w.LeafOutput("/tree", "group/a", ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := w.LeafOutput("", "orphan\n"); err != nil {
+	if err := w.LeafOutput("/tree", "", "orphan\n"); err != nil {
 		t.Fatal(err)
 	}
 	if err := w.Close(); err != nil {
@@ -244,7 +250,7 @@ func TestLeafOutputSplitsLongChunksLosslessly(t *testing.T) {
 	}
 	line := strings.Repeat("x", 100) + "\n"
 	original := strings.Repeat(line, (3*MaxLeafOutputChunk)/len(line))
-	if err := w.LeafOutput("group/a", original); err != nil {
+	if err := w.LeafOutput("/tree", "group/a", original); err != nil {
 		t.Fatal(err)
 	}
 	if err := w.Close(); err != nil {
@@ -264,5 +270,66 @@ func TestLeafOutputSplitsLongChunksLosslessly(t *testing.T) {
 	}
 	if rebuilt.String() != original {
 		t.Fatalf("reassembled %d bytes, want %d", rebuilt.Len(), len(original))
+	}
+}
+
+// TestLeafEventsCarryTheTreeRoot is the reason root exists on a leaf event: a
+// workspace run interleaves trees, and two of them can hold a leaf with the same
+// path. A reader that only saw the path would file both under one case.
+func TestLeafEventsCarryTheTreeRoot(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "progress.jsonl")
+	w, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	// Same leaf path, two trees — the situation a workspace run creates.
+	if err := w.LeafStart("/w/test/doctests/A", "one"); err != nil {
+		t.Fatalf("LeafStart: %v", err)
+	}
+	if err := w.LeafEnd("/w/test/doctests/A", "one", "pass", 1, false, ""); err != nil {
+		t.Fatalf("LeafEnd: %v", err)
+	}
+	if err := w.LeafStart("/w/test/doctests/B", "one"); err != nil {
+		t.Fatalf("LeafStart: %v", err)
+	}
+	if err := w.LeafEnd("/w/test/doctests/B", "one", "fail", 1, false, "boom"); err != nil {
+		t.Fatalf("LeafEnd: %v", err)
+	}
+	if err := w.LeafOutput("/w/test/doctests/B", "one", "some output\n"); err != nil {
+		t.Fatalf("LeafOutput: %v", err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	type ev struct {
+		Type string `json:"type"`
+		Root string `json:"root"`
+		Path string `json:"path"`
+	}
+	var events []ev
+	for _, line := range readLines(t, path) {
+		events = append(events, ev{
+			Type: asString(line["type"]),
+			Root: asString(line["root"]),
+			Path: asString(line["path"]),
+		})
+	}
+	// Every leaf event must name its tree; the leaf path alone is ambiguous.
+	var roots []string
+	for _, e := range events {
+		if e.Path != "one" {
+			continue
+		}
+		if e.Root == "" {
+			t.Fatalf("%s carries no root, so the two trees collapse into one case", e.Type)
+		}
+		roots = append(roots, e.Root)
+	}
+	if len(roots) != 5 {
+		t.Fatalf("leaf events = %d, want 5 (2 starts, 2 ends, 1 output): %v", len(roots), events)
+	}
+	if roots[0] != "/w/test/doctests/A" || roots[2] != "/w/test/doctests/B" {
+		t.Fatalf("roots out of order: %v", roots)
 	}
 }

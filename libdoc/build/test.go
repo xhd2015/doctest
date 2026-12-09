@@ -360,7 +360,7 @@ func TestWithStats(dir string, opts core.Options) (stats TestRunStats, err error
 				rel = token[i+1:]
 			}
 			if rel != "" {
-				_ = prog.LeafEnd(rel, "skip", 0, true, "")
+				_ = prog.LeafEnd(absRoot, rel, "skip", 0, true, "")
 			}
 		}
 	}
@@ -380,9 +380,9 @@ func TestWithStats(dir string, opts core.Options) (stats TestRunStats, err error
 		}
 	}
 	if singlePkgInvocations {
-		result, goTestErr = runGoTestJSONPerPackage(goTestBin, runDir, flagArgs, packageArgs, sessionID, goCache, opts.MetricsNestSink, leafSkipEnv, xgoApply.Env, xgoApply.ProgArgs, leafKeys, stdout, style, opts.Verbose, emitLeafOutput, prog)
+		result, goTestErr = runGoTestJSONPerPackage(goTestBin, runDir, flagArgs, packageArgs, sessionID, goCache, opts.MetricsNestSink, leafSkipEnv, xgoApply.Env, xgoApply.ProgArgs, leafKeys, stdout, style, opts.Verbose, emitLeafOutput, prog, absRoot, nil)
 	} else {
-		result, goTestErr = runGoTestJSONShards(goTestBin, runDir, flagArgs, packageArgs, sessionID, goCache, opts.MetricsNestSink, leafSkipEnv, xgoApply.Env, xgoApply.ProgArgs, leafKeys, stdout, style, opts.Verbose, emitLeafOutput, prog)
+		result, goTestErr = runGoTestJSONShards(goTestBin, runDir, flagArgs, packageArgs, sessionID, goCache, opts.MetricsNestSink, leafSkipEnv, xgoApply.Env, xgoApply.ProgArgs, leafKeys, stdout, style, opts.Verbose, emitLeafOutput, prog, absRoot, nil)
 	}
 	goTestElapsed := time.Since(tGo)
 	track("go_test", tGo)
@@ -812,11 +812,11 @@ func goTestEnvFromOpts(sessionID string, opts core.Options) []string {
 
 // runGoTestJSONPerPackage runs one go/xgo test process per package (serial) so
 // profile flags that go rejects with multi-package lists still work.
-func runGoTestJSONPerPackage(goTestBin, runDir string, flagArgs, packageArgs []string, sessionID, goCache, nestSink, leafSkipPaths string, extraEnv, progArgs []string, leafKeys map[string]string, stdout io.Writer, style colorStyle, verbose, emitLeafOutput bool, prog *progress.Writer) (goTestJSONResult, error) {
+func runGoTestJSONPerPackage(goTestBin, runDir string, flagArgs, packageArgs []string, sessionID, goCache, nestSink, leafSkipPaths string, extraEnv, progArgs []string, leafKeys map[string]string, stdout io.Writer, style colorStyle, verbose, emitLeafOutput bool, prog *progress.Writer, absRoot string, treeRoots map[string]string) (goTestJSONResult, error) {
 	var merged goTestJSONResult
 	var firstErr error
 	for _, pkg := range packageArgs {
-		res, err := runGoTestJSONOnce(goTestBin, runDir, flagArgs, []string{pkg}, sessionID, goCache, nestSink, "", leafSkipPaths, extraEnv, progArgs, leafKeys, stdout, style, verbose, emitLeafOutput, prog)
+		res, err := runGoTestJSONOnce(goTestBin, runDir, flagArgs, []string{pkg}, sessionID, goCache, nestSink, "", leafSkipPaths, extraEnv, progArgs, leafKeys, stdout, style, verbose, emitLeafOutput, prog, absRoot, treeRoots)
 		mergeGoTestJSONResult(&merged, res)
 		if err != nil && firstErr == nil {
 			firstErr = err
@@ -856,14 +856,14 @@ func lockGoTestModule(runDir string) func() {
 	return mu.Unlock
 }
 
-func runGoTestJSONShards(goTestBin, runDir string, flagArgs, packageArgs []string, sessionID, goCache, nestSink, leafSkipPaths string, extraEnv, progArgs []string, leafKeys map[string]string, stdout io.Writer, style colorStyle, verbose, emitLeafOutput bool, prog *progress.Writer) (goTestJSONResult, error) {
+func runGoTestJSONShards(goTestBin, runDir string, flagArgs, packageArgs []string, sessionID, goCache, nestSink, leafSkipPaths string, extraEnv, progArgs []string, leafKeys map[string]string, stdout io.Writer, style colorStyle, verbose, emitLeafOutput bool, prog *progress.Writer, absRoot string, treeRoots map[string]string) (goTestJSONResult, error) {
 	// Single go/xgo test process per tree. Package sharding multiplies nested
 	// self-test fan-out and has raced go.mod; wall cut is tree concurrency +
 	// suite-level t.Parallel.
 	workers := 1
 	shards := packageTestShards(packageArgs, workers)
 	if len(shards) <= 1 {
-		return runGoTestJSONOnce(goTestBin, runDir, flagArgs, packageArgs, sessionID, goCache, nestSink, "", leafSkipPaths, extraEnv, progArgs, leafKeys, stdout, style, verbose, emitLeafOutput, prog)
+		return runGoTestJSONOnce(goTestBin, runDir, flagArgs, packageArgs, sessionID, goCache, nestSink, "", leafSkipPaths, extraEnv, progArgs, leafKeys, stdout, style, verbose, emitLeafOutput, prog, absRoot, treeRoots)
 	}
 
 	// Multi-shard: readonly module mode so concurrent go tests share genDir safely.
@@ -888,7 +888,7 @@ func runGoTestJSONShards(goTestBin, runDir string, flagArgs, packageArgs []strin
 		go func() {
 			defer wg.Done()
 			// Locked stdout keeps progress dots incremental and non-interleaved by byte.
-			res, err := runGoTestJSONOnce(goTestBin, runDir, shardFlags, shard, sessionID, goCache, nestSink, "", leafSkipPaths, extraEnv, progArgs, leafKeys, &lockedWriter{w: stdout, mu: &mu}, style, verbose, emitLeafOutput, prog)
+			res, err := runGoTestJSONOnce(goTestBin, runDir, shardFlags, shard, sessionID, goCache, nestSink, "", leafSkipPaths, extraEnv, progArgs, leafKeys, &lockedWriter{w: stdout, mu: &mu}, style, verbose, emitLeafOutput, prog, absRoot, treeRoots)
 			mu.Lock()
 			defer mu.Unlock()
 			mergeGoTestJSONResult(&merged, res)
@@ -912,7 +912,7 @@ func (l *lockedWriter) Write(p []byte) (int, error) {
 	return l.w.Write(p)
 }
 
-func runGoTestJSONOnce(goTestBin, runDir string, flagArgs, packageArgs []string, sessionID, goCache, nestSink, goWork, leafSkipPaths string, extraEnv, progArgs []string, leafKeys map[string]string, stdout io.Writer, style colorStyle, verbose, emitLeafOutput bool, prog *progress.Writer) (goTestJSONResult, error) {
+func runGoTestJSONOnce(goTestBin, runDir string, flagArgs, packageArgs []string, sessionID, goCache, nestSink, goWork, leafSkipPaths string, extraEnv, progArgs []string, leafKeys map[string]string, stdout io.Writer, style colorStyle, verbose, emitLeafOutput bool, prog *progress.Writer, absRoot string, treeRoots map[string]string) (goTestJSONResult, error) {
 	goTestSlots <- struct{}{}
 	defer func() { <-goTestSlots }()
 
@@ -1095,7 +1095,7 @@ func runGoTestJSONOnce(goTestBin, runDir string, flagArgs, packageArgs []string,
 				return rel
 			}
 			progressStarted[key] = true
-			_ = prog.LeafStart(rel)
+			_ = prog.LeafStart(treeRootOf(pkg, test, absRoot, treeRoots), rel)
 			return rel
 		}
 		// progressEnd deliberately does not go through progressStart: borrowing its
@@ -1110,7 +1110,7 @@ func runGoTestJSONOnce(goTestBin, runDir string, flagArgs, packageArgs []string,
 				return
 			}
 			progressStart(pkg, test)
-			_ = prog.LeafEnd(rel, result, int64(elapsed*float64(time.Second)), cached, output)
+			_ = prog.LeafEnd(treeRootOf(pkg, test, absRoot, treeRoots), rel, result, int64(elapsed*float64(time.Second)), cached, output)
 		}
 		// leafOutput is the per-case log channel. Unlike the verdict hooks it fires
 		// for nested subtests too: their output is still this leaf's output, and a
@@ -1120,7 +1120,7 @@ func runGoTestJSONOnce(goTestBin, runDir string, flagArgs, packageArgs []string,
 				return
 			}
 			if rel := suiteLeafPath(pkg, test); rel != "" {
-				_ = prog.LeafOutput(rel, chunk)
+				_ = prog.LeafOutput(treeRootOf(pkg, test, absRoot, treeRoots), rel, chunk)
 			}
 		}
 		// Quiet progress dots only; verbose streams Output events instead.
@@ -1526,6 +1526,33 @@ func suiteLeafDepth(pkg string) int {
 // isSuiteLeafTest, which additionally requires that no t.Run nesting is present,
 // because a nested subtest reports its own pass/fail and must not be mistaken for
 // the leaf's verdict.
+// treeRootOf resolves the absolute tree root a suite leaf event belongs to.
+//
+// A single-tree run has one root and passes it directly. A workspace run
+// interleaves trees, so RunAll nests each tree under a segment encoding its
+// tree-relative path; the first identity segment decodes back to that path, and
+// treeRoots maps it to the prepared tree's AbsRoot. Without this a runner cannot
+// tell two trees' identically-named leaves apart.
+//
+// An empty result means "unplaceable": the caller writes the event with no root
+// and a reader drops the line, which is the honest outcome for a line that names
+// no tree.
+func treeRootOf(pkg, test, absRoot string, treeRoots map[string]string) string {
+	if len(treeRoots) == 0 {
+		return absRoot
+	}
+	identity := suiteLeafIdentity(pkg, test)
+	if identity == "" {
+		return ""
+	}
+	seg := identity
+	if i := strings.IndexByte(identity, '/'); i >= 0 {
+		seg = identity[:i]
+	}
+	treeRel := strings.ReplaceAll(seg, "__", "/")
+	return treeRoots[treeRel]
+}
+
 func suiteLeafPath(pkg, test string) string {
 	segs := suiteLeafSegments(test)
 	if len(segs) < suiteLeafDepth(pkg) {

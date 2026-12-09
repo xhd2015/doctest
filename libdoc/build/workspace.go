@@ -12,6 +12,7 @@ import (
 	"github.com/xhd2015/doctest/libdoc/core"
 	"github.com/xhd2015/doctest/libdoc/gotestmap"
 	"github.com/xhd2015/doctest/libdoc/leafcache"
+	"github.com/xhd2015/doctest/libdoc/progress"
 	"github.com/xhd2015/dot-pkgs/go-pkgs/pathfmt"
 )
 
@@ -109,13 +110,10 @@ func RunWorkspace(preps []TreePrep, opts core.Options) (stats TestRunStats, err 
 	if len(preps) == 0 {
 		return stats, fmt.Errorf("workspace: no trees to run")
 	}
-	// A workspace run interleaves several trees in one suite, and a case's test
-	// name carries only the leaf path — two trees can own the same leaf, so a
-	// progress line could not say which tree finished. Refuse rather than hand a
-	// reader a file it cannot place.
-	if opts.ProgressEvents != "" {
-		return stats, fmt.Errorf("--progress-events needs one tree at a time; a ./... workspace run mixes trees")
-	}
+	// A workspace run interleaves several trees in one suite, so a leaf path alone
+	// cannot say which tree finished. Every progress line therefore carries the
+	// tree root alongside the path, which is what lets one run fan its verdicts
+	// out to the trees that produced them. See treeRootsOf.
 	// Session-scoped: strip expose product files on every return, including
 	// tidy/plan/hub errors that never reach finishWorkspaceGoTest.
 	defer func() {
@@ -475,6 +473,21 @@ func runWorkspaceMultiModHub(preps []TreePrep, byGen map[string][]TreePrep, genO
 	return finishWorkspaceGoTestCmds(preps, cmds, hubDir, len(preps), stats, opts)
 }
 
+// treeRootsOf maps each prepared tree's tree-relative path to its absolute root,
+// which is how a progress line naming a tree segment becomes a tree a reader can
+// place.
+func treeRootsOf(preps []TreePrep) map[string]string {
+	m := make(map[string]string, len(preps))
+	for _, p := range preps {
+		rel := filepath.ToSlash(strings.TrimSpace(p.TreeRel))
+		if rel == "" || p.AbsRoot == "" {
+			continue
+		}
+		m[rel] = p.AbsRoot
+	}
+	return m
+}
+
 // finishWorkspaceGoTestCmds runs go test for a single gotestmap suite/hub cmd.
 // genRootLabel is used for stats.GenRoot (typically gen root or hub dir).
 // Multi-cmd ModePathShaped plans are Phase 2 and must not be executed here.
@@ -611,9 +624,26 @@ func finishWorkspaceGoTest(preps []TreePrep, runDir, genRootLabel string, packag
 	// Always use go test -json for Pass/Fail/Run suite accounting. Verbose is
 	// presentation only (stream more Output events); same counts as quiet.
 	tGo := time.Now()
-	// A workspace run rejects --progress-events (it mixes trees), so there is no
-	// progress writer here and no per-case log channel to emit on.
-	result, runErr := runGoTestJSONOnce(goTestBin, runDir, flagArgs, packageArgs, sessionID, goCache, opts.MetricsNestSink, "", leafSkipEnv, xgoApply.Env, xgoApply.ProgArgs, leafKeys, stdout, style, opts.Verbose, false, nil)
+	// The live progress log is the run's only channel to a reader watching a
+	// workspace run: one process covers every tree, so without it a server has
+	// nothing to attribute to an item until the whole thing exits.
+	var prog *progress.Writer
+	if opts.ProgressEvents != "" {
+		pw, perr := progress.Open(opts.ProgressEvents)
+		if perr != nil {
+			return stats, perr
+		}
+		prog = pw
+		defer prog.Close()
+		// One run_start for the whole workspace: a reader learns the total up
+		// front instead of watching it grow tree by tree.
+		_ = prog.RunStart(runDir, stats.Total)
+	}
+	// Per-case output is only meaningful when cases do not race for the same
+	// stream; a workspace suite runs them in parallel, so it stays off exactly as
+	// the single-tree path keeps it off under -parallel > 1.
+	emitLeafOutput := prog != nil && (opts.Parallel == nil || *opts.Parallel == 1)
+	result, runErr := runGoTestJSONOnce(goTestBin, runDir, flagArgs, packageArgs, sessionID, goCache, opts.MetricsNestSink, "", leafSkipEnv, xgoApply.Env, xgoApply.ProgArgs, leafKeys, stdout, style, opts.Verbose, emitLeafOutput, prog, "", treeRootsOf(preps))
 	goTestElapsed := time.Since(tGo)
 	stats.Phases = append(stats.Phases, PhaseTiming{Name: "go_test", ElapsedNs: goTestElapsed.Nanoseconds()})
 	// Drop session-generated expose facades from -coverprofile before

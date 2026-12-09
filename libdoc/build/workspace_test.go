@@ -481,3 +481,46 @@ func TestRunWorkspace_surfacesExposeCleanupError(t *testing.T) {
 type ioDiscard struct{}
 
 func (ioDiscard) Write(p []byte) (int, error) { return len(p), nil }
+
+// TestTreeRootsOfMapsTreeRelToAbsRoot pins the lookup that turns a workspace
+// test name's tree segment back into the tree it came from.
+func TestTreeRootsOf(t *testing.T) {
+	preps := []TreePrep{
+		{AbsRoot: "/w/test/doctests/A", TreeRel: "test/doctests/A"},
+		{AbsRoot: "/w/test/doctests/B", TreeRel: "test/doctests/B"},
+		{AbsRoot: "", TreeRel: "skip/me"},
+	}
+	got := treeRootsOf(preps)
+	if got["test/doctests/A"] != "/w/test/doctests/A" {
+		t.Errorf("A = %q", got["test/doctests/A"])
+	}
+	if got["test/doctests/B"] != "/w/test/doctests/B" {
+		t.Errorf("B = %q", got["test/doctests/B"])
+	}
+	if _, ok := got["skip/me"]; ok {
+		t.Error("a prep without AbsRoot must not enter the map")
+	}
+}
+
+// TestTreeRootOfDecodesTheWorkspaceSegment is the mapping that keeps two trees'
+// identically named leaves apart.
+func TestTreeRootOfDecodesTheWorkspaceSegment(t *testing.T) {
+	roots := map[string]string{
+		"test/doctests/A": "/w/test/doctests/A",
+		"test/doctests/B": "/w/test/doctests/B",
+	}
+	// RunAll encodes the tree-relative path's "/" as "__".
+	pkg := "/w/gen/__workspace/suite"
+	got := treeRootOf(pkg, "TestDoctestSuite/test__doctests__B/1.one", "", roots)
+	if got != "/w/test/doctests/B" {
+		t.Fatalf("root = %q, want the B tree", got)
+	}
+	// A single-tree run has no map: its own root is the answer.
+	if got := treeRootOf(pkg, "TestDoctestSuite/1.one", "/w/test/doctests/A", nil); got != "/w/test/doctests/A" {
+		t.Fatalf("single-tree root = %q", got)
+	}
+	// An unknown tree is unplaceable rather than guessed.
+	if got := treeRootOf(pkg, "TestDoctestSuite/nowhere__x/1.one", "", roots); got != "" {
+		t.Fatalf("unknown tree root = %q, want empty", got)
+	}
+}

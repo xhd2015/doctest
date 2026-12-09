@@ -110,10 +110,17 @@ func (w *Writer) RunStart(tree string, cases int) error {
 }
 
 // LeafStart reports that one case began executing.
-func (w *Writer) LeafStart(path string) error {
+//
+// root is the tree the case belongs to, as an absolute path, and path stays
+// relative to it. Both are needed: a workspace run interleaves several trees, so
+// a leaf path alone cannot say which tree finished — two trees may each hold a
+// leaf named "one". root is the same field the metrics recorder writes, so one
+// reader can place a line from either log.
+func (w *Writer) LeafStart(root, path string) error {
 	return w.write(map[string]any{
 		"type":           TypeLeafStart,
 		"schema_version": SchemaVersion,
+		"root":           root,
 		"path":           path,
 		"ts_start":       nowStamp(),
 	})
@@ -121,10 +128,11 @@ func (w *Writer) LeafStart(path string) error {
 
 // LeafEnd reports one case's verdict. result is pass, fail or skip; output is only
 // kept for a failure, and only its tail.
-func (w *Writer) LeafEnd(path, result string, elapsedNS int64, cached bool, output string) error {
+func (w *Writer) LeafEnd(root, path, result string, elapsedNS int64, cached bool, output string) error {
 	ev := map[string]any{
 		"type":           TypeLeafEnd,
 		"schema_version": SchemaVersion,
+		"root":           root,
 		"path":           path,
 		"result":         result,
 		"elapsed_ns":     elapsedNS,
@@ -162,7 +170,7 @@ func (w *Writer) RunEnd(tree string, passed, failed, skipped, total int, exitOK 
 // An empty chunk writes nothing. A chunk longer than MaxLeafOutputChunk is split
 // into whole lines where possible, so a reader that concatenates the chunks in
 // arrival order recovers exactly what the leaf printed.
-func (w *Writer) LeafOutput(path, chunk string) error {
+func (w *Writer) LeafOutput(root, path, chunk string) error {
 	if w == nil || path == "" || chunk == "" {
 		return nil
 	}
@@ -170,6 +178,7 @@ func (w *Writer) LeafOutput(path, chunk string) error {
 		if err := w.write(map[string]any{
 			"type":           TypeLeafOutput,
 			"schema_version": SchemaVersion,
+			"root":           root,
 			"path":           path,
 			"chunk":          part,
 		}); err != nil {
